@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonObject
 /** 记录写入调用的 [ConfigEditor]（[result] 可改为 Err 模拟写入失败）。 */
 internal class RecordingConfigEditor(
     var result: Outcome<Unit> = Outcome.Ok(Unit),
+    var beforeWrite: suspend () -> Unit = {},
 ) : ConfigEditor {
     val writes = mutableListOf<Pair<String, JsonElement>>()
 
@@ -24,6 +25,7 @@ internal class RecordingConfigEditor(
         path: String,
         value: JsonElement,
     ): Outcome<Unit> {
+        beforeWrite()
         writes += path to value
         return result
     }

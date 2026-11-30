@@ -77,6 +77,8 @@
     <string name="me_shell_perm_hint">可选项：不授予也能用；个别 ROM 下附近设备/定位影响配对发现</string>
     <string name="me_shell_pair_title">配对端口与配对码</string>
     <string name="me_shell_pair_failed">配对失败：%1$s</string>
+    <string name="me_shell_connect_failed">连接失败，请确认无线调试已开启。</string>
+    <string name="me_shell_save_failed">保存失败，请重试。</string>
     <string name="me_shell_input_missing">请填写配对端口与配对码</string>
     <string name="me_shell_section_status">通道状态</string>
     <string name="me_shell_section_pair">配对</string>
@@ -508,7 +510,7 @@
     <string name="me_shell_background_desc">在对话或悬浮球输入区开启后台运行；这些参数在下次创建显示会话时生效。</string>
     <string name="me_shell_background_width">宽度（px，最大 4096）</string>
     <string name="me_shell_background_height">高度（px，最大 4096）</string>
-    <string name="me_shell_background_dpi">密度（DPI，1–640）</string>
+    <string name="me_shell_background_dpi">密度（DPI，72–640）</string>
     <string name="me_shell_background_launch_timeout">应用启动超时（ms，1–30000）</string>
     <string name="me_shell_background_request_timeout">宿主请求超时（ms，1–120000）</string>
     <string name="me_shell_background_save">保存参数</string>

@@ -196,6 +196,8 @@ private fun noticeTextOf(notice: ShellNotice): String =
     when (notice) {
         ShellNotice.InputMissing -> stringResource(R.string.me_shell_input_missing)
         is ShellNotice.PairFailed -> stringResource(R.string.me_shell_pair_failed, notice.message)
+        ShellNotice.ConnectFailed -> stringResource(R.string.me_shell_connect_failed)
+        ShellNotice.SaveFailed -> stringResource(R.string.me_shell_save_failed)
         ShellNotice.BackgroundInvalid -> stringResource(R.string.me_shell_background_invalid)
         ShellNotice.BackgroundSaved -> stringResource(R.string.me_shell_background_saved)
     }
@@ -278,6 +280,7 @@ private fun BackgroundScreenCard(
         AutopButton(
             text = stringResource(R.string.me_shell_background_save),
             onClick = { onAction(ShellChannelAction.SaveBackgroundConfig) },
+            enabled = !state.backgroundSaving,
             modifier = Modifier.fillMaxWidth().padding(top = LocalSpacing.current.md),
         )
     }

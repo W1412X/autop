@@ -14,6 +14,7 @@ import com.example.autop.agent.ToolContext
 import com.example.autop.agent.ToolControl
 import com.example.autop.agent.ToolOutput
 import com.example.autop.core.common.AppError
+import com.example.autop.core.common.AppErrorException
 import com.example.autop.core.common.Logger
 import com.example.autop.core.common.Outcome
 import com.example.autop.core.config.ConfigSnapshot
@@ -59,6 +60,8 @@ internal class DebugToolExecutor
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (e: AppErrorException) {
+                errorOutput(e.error)
             } catch (e: Exception) {
                 logger.e(tag = TAG, event = "debug_tool_crashed", "tool" to toolId, error = e)
                 errorOutput(

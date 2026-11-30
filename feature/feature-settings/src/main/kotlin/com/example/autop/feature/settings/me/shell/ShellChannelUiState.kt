@@ -17,6 +17,12 @@ public sealed interface ShellNotice {
         val message: String,
     ) : ShellNotice
 
+    /** 连接失败。 */
+    public data object ConnectFailed : ShellNotice
+
+    /** Shell 执行总闸保存失败。 */
+    public data object SaveFailed : ShellNotice
+
     /** 后台参数格式或范围不合法。 */
     public data object BackgroundInvalid : ShellNotice
 
@@ -47,6 +53,8 @@ public data class ShellChannelUiState(
     val backgroundDpiText: String = "320",
     val backgroundLaunchTimeoutText: String = "4000",
     val backgroundRequestTimeoutText: String = "30000",
+    /** 后台参数保存中，防止重复提交造成乱序覆盖。 */
+    val backgroundSaving: Boolean = false,
     /** 首次开启需要知情同意：弹窗显示中。 */
     val shellExecConsentPending: Boolean = false,
 )

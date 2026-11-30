@@ -51,6 +51,7 @@ public class ShellChannelViewModel
         private val busy = MutableStateFlow(false)
         private val notice = MutableStateFlow<ShellNotice?>(null)
         private val consentPending = MutableStateFlow(false)
+        private val backgroundSaving = MutableStateFlow(false)
         private val backgroundWidth = MutableStateFlow<String?>(null)
         private val backgroundHeight = MutableStateFlow<String?>(null)
         private val backgroundDpi = MutableStateFlow<String?>(null)
@@ -129,7 +130,7 @@ public class ShellChannelViewModel
             )
 
         public val uiState: StateFlow<ShellChannelUiState> =
-            combine(channelFlow, formFlow, backgroundFormFlow) { channel, form, background ->
+            combine(channelFlow, formFlow, backgroundFormFlow, backgroundSaving) { channel, form, background, saving ->
                 ShellChannelUiState(
                     shellState = channel.state,
                     portText = form.port,
@@ -144,6 +145,7 @@ public class ShellChannelViewModel
                     backgroundDpiText = background.dpi,
                     backgroundLaunchTimeoutText = background.launchTimeout,
                     backgroundRequestTimeoutText = background.requestTimeout,
+                    backgroundSaving = saving,
                     shellExecConsentPending = form.consent,
                 )
             }.stateIn(
@@ -185,39 +187,56 @@ public class ShellChannelViewModel
         }
 
         private fun saveBackgroundConfig() {
-            val current = backgroundConfig.value
             val form = backgroundFormFlow.value
-            val width = form.width.trim().toIntOrNull()
-            val height = form.height.trim().toIntOrNull()
-            val dpi = form.dpi.trim().toIntOrNull()
-            val launchTimeoutMs = form.launchTimeout.trim().toLongOrNull()
-            val requestTimeoutMs = form.requestTimeout.trim().toLongOrNull()
-            if (width == null || height == null || dpi == null) return invalidBackground()
-            if (launchTimeoutMs == null || requestTimeoutMs == null) return invalidBackground()
-            val updated =
-                current.copy(
-                    width = width,
-                    height = height,
-                    dpi = dpi,
-                    launchTimeoutMs = launchTimeoutMs,
-                    requestTimeoutMs = requestTimeoutMs,
-                )
-            if (updated.validate().isNotEmpty()) return invalidBackground()
+            val updated = form.validatedConfig() ?: return invalidBackground()
+            if (!backgroundSaving.compareAndSet(false, true)) return
+            val savedWidth = backgroundWidth.value
+            val savedHeight = backgroundHeight.value
+            val savedDpi = backgroundDpi.value
+            val savedLaunchTimeout = backgroundLaunchTimeout.value
+            val savedRequestTimeout = backgroundRequestTimeout.value
             viewModelScope.launch(dispatchers.io) {
-                val result = configEditor.setOverride(DeviceConfig.BACKGROUND.path, Json.encodeToJsonElement(updated))
-                notice.value = if (result is Outcome.Ok) ShellNotice.BackgroundSaved else ShellNotice.BackgroundInvalid
-                if (result is Outcome.Ok) {
-                    backgroundWidth.value = null
-                    backgroundHeight.value = null
-                    backgroundDpi.value = null
-                    backgroundLaunchTimeout.value = null
-                    backgroundRequestTimeout.value = null
+                try {
+                    val result =
+                        configEditor.setOverride(
+                            DeviceConfig.BACKGROUND.path,
+                            Json.encodeToJsonElement(updated),
+                        )
+                    notice.value =
+                        if (result is Outcome.Ok) ShellNotice.BackgroundSaved else ShellNotice.BackgroundInvalid
+                    if (result is Outcome.Ok) {
+                        backgroundWidth.update { if (it == savedWidth) null else it }
+                        backgroundHeight.update { if (it == savedHeight) null else it }
+                        backgroundDpi.update { if (it == savedDpi) null else it }
+                        backgroundLaunchTimeout.update { if (it == savedLaunchTimeout) null else it }
+                        backgroundRequestTimeout.update { if (it == savedRequestTimeout) null else it }
+                    }
+                } finally {
+                    backgroundSaving.value = false
                 }
             }
         }
 
         private fun invalidBackground() {
             notice.value = ShellNotice.BackgroundInvalid
+        }
+
+        private fun BackgroundFormSnapshot.validatedConfig(): DeviceBackgroundSection? {
+            val width = width.trim().toIntOrNull()
+            val height = height.trim().toIntOrNull()
+            val dpi = dpi.trim().toIntOrNull()
+            val launchTimeoutMs = launchTimeout.trim().toLongOrNull()
+            val requestTimeoutMs = requestTimeout.trim().toLongOrNull()
+            if (width == null || height == null || dpi == null) return null
+            if (launchTimeoutMs == null || requestTimeoutMs == null) return null
+            return config
+                .copy(
+                    width = width,
+                    height = height,
+                    dpi = dpi,
+                    launchTimeoutMs = launchTimeoutMs,
+                    requestTimeoutMs = requestTimeoutMs,
+                ).takeIf { it.validate().isEmpty() }
         }
 
         private fun confirmConsent() {
@@ -227,7 +246,8 @@ public class ShellChannelViewModel
 
         private fun writeShellExec(enabled: Boolean) {
             viewModelScope.launch(dispatchers.io) {
-                configEditor.setOverride(FeaturesConfig.SHELL_EXEC_PATH, JsonPrimitive(enabled))
+                val result = configEditor.setOverride(FeaturesConfig.SHELL_EXEC_PATH, JsonPrimitive(enabled))
+                if (result is Outcome.Err) notice.update { ShellNotice.SaveFailed }
             }
         }
 
@@ -242,12 +262,17 @@ public class ShellChannelViewModel
             busy.value = true
             notice.value = null
             viewModelScope.launch(dispatchers.io) {
-                val result = shellInput.pair(port, codeText.value.trim())
-                if (result is Outcome.Ok) shellInput.connect()
-                if (result is Outcome.Err) {
-                    notice.update { ShellNotice.PairFailed(result.error.message) }
+                try {
+                    val result = shellInput.pair(port, codeText.value.trim())
+                    if (result is Outcome.Ok && !shellInput.connect()) {
+                        notice.update { ShellNotice.ConnectFailed }
+                    }
+                    if (result is Outcome.Err) {
+                        notice.update { ShellNotice.PairFailed(result.error.message) }
+                    }
+                } finally {
+                    busy.value = false
                 }
-                busy.value = false
             }
         }
 
@@ -257,8 +282,11 @@ public class ShellChannelViewModel
             busy.value = true
             notice.value = null
             viewModelScope.launch(dispatchers.io) {
-                shellInput.connect()
-                busy.value = false
+                try {
+                    if (!shellInput.connect()) notice.update { ShellNotice.ConnectFailed }
+                } finally {
+                    busy.value = false
+                }
             }
         }
 

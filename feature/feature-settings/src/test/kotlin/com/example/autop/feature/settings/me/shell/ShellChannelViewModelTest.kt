@@ -2,6 +2,7 @@ package com.example.autop.feature.settings.me.shell
 
 import com.example.autop.core.common.Outcome
 import com.example.autop.core.common.RunId
+import com.example.autop.core.config.ConfigEditor
 import com.example.autop.core.config.DeviceBackgroundSection
 import com.example.autop.core.config.DeviceConfig
 import com.example.autop.core.testing.FakeConfigProvider
@@ -14,6 +15,7 @@ import com.example.autop.device.ShellJobState
 import com.example.autop.device.ShellState
 import com.example.autop.feature.settings.me.RecordingConfigEditor
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -91,6 +93,27 @@ class ShellChannelViewModelTest {
         }
 
     @Test
+    fun `saving background parameters preserves edits made while io is pending`() =
+        runTest(dispatcher) {
+            val gate = CompletableDeferred<Unit>()
+            val delayedEditor = RecordingConfigEditor(beforeWrite = { gate.await() })
+            val viewModel = createViewModel(delayedEditor)
+            viewModel.onAction(ShellChannelAction.UpdateBackgroundConfig(width = "810"))
+
+            viewModel.onAction(ShellChannelAction.SaveBackgroundConfig)
+            runCurrent()
+            assertThat(viewModel.uiState.value.backgroundSaving).isTrue()
+            viewModel.onAction(ShellChannelAction.UpdateBackgroundConfig(width = "900"))
+            viewModel.onAction(ShellChannelAction.SaveBackgroundConfig)
+            gate.complete(Unit)
+            runCurrent()
+
+            assertThat(delayedEditor.writes).hasSize(1)
+            assertThat(viewModel.uiState.value.backgroundWidthText).isEqualTo("900")
+            assertThat(viewModel.uiState.value.backgroundSaving).isFalse()
+        }
+
+    @Test
     fun `invalid background parameters are rejected without writing`() =
         runTest(dispatcher) {
             val viewModel = createViewModel()
@@ -138,7 +161,46 @@ class ShellChannelViewModelTest {
             assertThat(viewModel.uiState.value.backgroundRequestTimeoutText).isEqualTo("50000")
         }
 
-    private fun createViewModel(): ShellChannelViewModel =
+    @Test
+    fun `failed manual connection reports notice and clears busy`() =
+        runTest(dispatcher) {
+            val viewModel = createViewModel()
+
+            viewModel.onAction(ShellChannelAction.Connect)
+            runCurrent()
+
+            assertThat(viewModel.uiState.value.notice).isEqualTo(ShellNotice.ConnectFailed)
+            assertThat(viewModel.uiState.value.busy).isFalse()
+        }
+
+    @Test
+    fun `failed automatic connection after pairing reports notice`() =
+        runTest(dispatcher) {
+            val viewModel = createViewModel()
+            viewModel.onAction(ShellChannelAction.UpdatePort("5555"))
+            viewModel.onAction(ShellChannelAction.UpdateCode("123456"))
+
+            viewModel.onAction(ShellChannelAction.Pair)
+            runCurrent()
+
+            assertThat(viewModel.uiState.value.notice).isEqualTo(ShellNotice.ConnectFailed)
+            assertThat(viewModel.uiState.value.busy).isFalse()
+        }
+
+    @Test
+    fun `failed shell exec write reports notice`() =
+        runTest(dispatcher) {
+            editor.result = Outcome.Err(com.example.autop.core.common.AppError("config.invalid", "invalid"))
+            val viewModel = createViewModel()
+
+            viewModel.onAction(ShellChannelAction.SetShellExec(true))
+            viewModel.onAction(ShellChannelAction.ConfirmShellExecConsent)
+            runCurrent()
+
+            assertThat(viewModel.uiState.value.notice).isEqualTo(ShellNotice.SaveFailed)
+        }
+
+    private fun createViewModel(editor: ConfigEditor = this.editor): ShellChannelViewModel =
         ShellChannelViewModel(
             shellInput = shellInput,
             discovery = FakePairingDiscovery,
