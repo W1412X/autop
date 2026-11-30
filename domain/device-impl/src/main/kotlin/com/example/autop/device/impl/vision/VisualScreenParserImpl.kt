@@ -6,6 +6,7 @@
 package com.example.autop.device.impl.vision
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.example.autop.core.common.DispatcherProvider
 import com.example.autop.core.config.ConfigProvider
@@ -16,6 +17,7 @@ import com.example.autop.device.VisualScreenParser
 import com.example.autop.device.VisualTree
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -52,6 +54,7 @@ public class VisualScreenParserImpl
         private val textDetector: TextDetector = OnnxTextDetector(store)
         private val recognizer: TextRecognizer = OnnxTextRecognizer(store)
         private val cpuCores: Int = Runtime.getRuntime().availableProcessors()
+        private val inferenceGates = ConcurrentHashMap<Int, InferenceGate>()
         private val states: VisualStateClassifier = OnnxStateClassifier(store)
         private val iconTable: IconLabelTable by lazy {
             val text =
@@ -108,7 +111,10 @@ public class VisualScreenParserImpl
             val cfg = configProvider.current()[DeviceConfig.VISION]
             if (!cfg.enabled) return null
             return withContext(dispatchers.default) {
-                val image = decode(frame.imageBytes) ?: return@withContext null
+                val image =
+                    (frame.imageHandle as? Bitmap)?.let(::visionImageOf)
+                        ?: decode(frame.imageBytes)
+                        ?: return@withContext null
                 val iconCfg = configProvider.current()[DeviceConfig.VISION_ICON]
                 val parallel = configProvider.current()[DeviceConfig.VISION_PARALLEL]
                 val engines =
@@ -119,12 +125,9 @@ public class VisualScreenParserImpl
                         states = states,
                         icons = if (iconCfg.enabled) iconClassifier else null,
                     )
-                // 每帧按当前配置新建闸门：并发上限改了下一次观测即生效（ORT 线程数除外，会话创建时固定）。
-                val gate =
-                    InferenceGate(
-                        VisionParallelism.maxInflight(parallel.maxThreads, cpuCores),
-                        dispatchers.default,
-                    )
+                // 同一并发预算跨帧复用，避免多个观测各自放行一整批推理；key 受 CPU 核数上界约束。
+                val maxInflight = VisionParallelism.maxInflight(parallel.maxThreads, cpuCores)
+                val gate = inferenceGates.computeIfAbsent(maxInflight) { InferenceGate(it, dispatchers.default) }
                 val result =
                     VisualParsePipeline.parse(image, engines, parseOptions(cfg, frame), gate)
                         ?: return@withContext null
@@ -144,6 +147,12 @@ public class VisualScreenParserImpl
             )
 
         /** JPEG/PNG 字节 → ARGB 像素。 */
-        private fun decode(bytes: ByteArray): VisionImage? =
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { visionImageOf(it) }
+        private fun decode(bytes: ByteArray): VisionImage? {
+            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+            return try {
+                visionImageOf(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        }
     }

@@ -9,21 +9,27 @@ import com.example.autop.agent.ReplayStateSample
 import com.example.autop.agent.ReplayableAction
 import com.example.autop.agent.ToolContext
 import com.example.autop.agent.ToolOutput
+import com.example.autop.core.common.AppErrorException
 import com.example.autop.core.common.Clock
+import com.example.autop.core.common.Outcome
 import com.example.autop.core.common.getOrNull
 import com.example.autop.core.config.DeviceConfig
 import com.example.autop.core.prompt.PromptRepository
 import com.example.autop.device.DisplayTarget
 import com.example.autop.device.ObserveMode
+import com.example.autop.device.ScreenSnapshot
 import com.example.autop.device.StableWait
 import com.example.autop.device.UiStabilizer
 import com.example.autop.device.UserActivityMonitor
 import com.example.autop.device.currentDisplayTarget
+import com.example.autop.device.impl.SnapshotSerializer
 import com.example.autop.device.impl.deviceHistory
 import com.example.autop.device.impl.tools.text
+import com.example.autop.device.impl.vision.FrameSignature
 import com.example.autop.llm.Block
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,7 +44,7 @@ public data class ReplayInput(
 
 /** WRITE_SCREEN 工具 perform 的统一收尾。 */
 @Singleton
-@Suppress("LongParameterList") // 装配类：稳定器+回放+帧比较+模板+时钟+触摸监测，不可再减（N114）
+@Suppress("LongParameterList") // 装配类：稳定器+回放+帧比较+模板+时钟+触摸监测+快照序列化，不可再减（N114）
 public class ActionEpilogue
     @Inject
     constructor(
@@ -48,16 +54,29 @@ public class ActionEpilogue
         private val prompts: PromptRepository,
         private val clock: Clock,
         private val activityMonitor: UserActivityMonitor,
+        private val serializer: SnapshotSerializer,
     ) {
-        /** 动作发出前调用：回放录制用的动作前样本；quietActions 时返回 null（流程不录制）。 */
-        public suspend fun preSample(ctx: ToolContext): ReplayStateSample? {
+        /**
+         * 动作发出前调用：回放录制用的动作前样本；quietActions 时返回 null（流程不录制）。
+         * [preparedSnapshot] 是 prepare 已读取的动作前屏幕，a11y 模式直接复用，避免完整树重复采集；
+         * visual 模式仍沿用最近 visual 观测，不能拿 a11y 快照替代视觉语义或额外运行模型。
+         */
+        public suspend fun preSample(
+            ctx: ToolContext,
+            preparedSnapshot: ScreenSnapshot? = null,
+        ): ReplayStateSample? {
             if (ctx.quietActions) return null
             val last = ctx.deviceHistory().last
-            return when (last?.mode) {
-                // visual 采样要运行本地模型（数秒），不能每个动作做一次：沿用最近一次 visual 观测。
-                ObserveMode.VISUAL -> sampleOf(last.screen, ObserveMode.VISUAL, ctx.config)
-                // a11y 或尚无观测：实时 a11y 采样（只读，不写观测历史）。
-                else -> probe.sample(ObserveMode.A11Y.id, ctx.config).getOrNull()
+            val config = ctx.config
+            return when {
+                last?.mode == ObserveMode.VISUAL -> sampleOf(last.screen, ObserveMode.VISUAL, config)
+                preparedSnapshot != null -> {
+                    val screen =
+                        serializer.serialize(preparedSnapshot, ObserveMode.A11Y, config, listOf(ObserveMode.A11Y))
+                    sampleOf(screen, ObserveMode.A11Y, config)
+                }
+                // 没有 prepare 快照时保持原来的实时 a11y 采样（只读，不写观测历史）。
+                else -> probe.sample(ObserveMode.A11Y.id, config).getOrNull()
             }
         }
 
@@ -132,13 +151,40 @@ public class ActionEpilogue
             val cfg = ctx.config[DeviceConfig.STABILIZE]
             val touch = ctx.config[DeviceConfig.TOUCH]
             val mode = ctx.deviceHistory().last?.mode
+            val background = currentDisplayTarget() is DisplayTarget.Background
+            var previousFrame: FrameSignature? = null
             val sample: suspend () -> String? =
                 if (mode == null || mode == ObserveMode.A11Y) {
-                    { probe.sample(MODE_A11Y, ctx.config).getOrNull()?.fingerprint }
+                    {
+                        when (val result = probe.sample(MODE_A11Y, ctx.config)) {
+                            is Outcome.Ok -> result.value?.fingerprint ?: unstableSample(background)
+                            is Outcome.Err -> {
+                                if (background && result.error.abortRun) throw AppErrorException(result.error)
+                                unstableSample(background)
+                            }
+                        }
+                    }
                 } else {
-                    { frameMotion.capture()?.hash?.toString() }
+                    {
+                        when (val result = frameMotion.captureResult()) {
+                            is Outcome.Ok -> {
+                                val frame = result.value
+                                if (frame == null) {
+                                    unstableSample(background)
+                                } else {
+                                    val unchanged = previousFrame?.let { frameMotion.same(it, frame) } == true
+                                    previousFrame = frame
+                                    if (unchanged) frame.hash.toString() else null
+                                }
+                            }
+                            is Outcome.Err -> {
+                                if (background && result.error.abortRun) throw AppErrorException(result.error)
+                                unstableSample(background)
+                            }
+                        }
+                    }
                 }
-            if (currentDisplayTarget() is DisplayTarget.Background) {
+            if (background) {
                 return stabilizer.awaitStable(cfg.quietMs, waitMs ?: cfg.maxWaitMs, cfg.firstEventTimeoutMs, sample)
             }
             val waitStart = clock.nowMillis()
@@ -164,6 +210,10 @@ public class ActionEpilogue
             activityMonitor.markSelfActionWindow(start, clock.nowMillis() + touch.selfActionGraceMs)
         }
 
+        /** 后台无真实无障碍事件，采样失败/无帧不能当作“与上次相同”而提前判稳。 */
+        private fun unstableSample(background: Boolean): String? =
+            if (background) "unavailable-${SAMPLE_FAILURE_ID.incrementAndGet()}" else null
+
         private fun waitOf(
             ctx: ToolContext,
             waitMs: Long?,
@@ -185,6 +235,8 @@ public class ActionEpilogue
             const val PROMPT_NOT_SETTLED = "device.stabilize.not_settled"
             const val PROMPT_WAITED = "device.action.waited"
             const val PROMPT_WAIT_CLAMPED = "device.action.wait_clamped"
+
+            val SAMPLE_FAILURE_ID = AtomicLong()
 
             const val VAR_MS = "ms"
             const val VAR_MAX = "max"

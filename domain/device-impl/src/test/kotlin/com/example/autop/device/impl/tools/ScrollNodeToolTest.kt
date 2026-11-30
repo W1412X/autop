@@ -98,6 +98,7 @@ class ScrollNodeToolTest {
             assertThat(out.ok).isTrue()
             // tool_optimize 02 §5：不做“到头”判断，steps 连续执行。
             assertThat(env.gestures.nodeActions).hasSize(3)
+            assertThat(env.reader.snapshotCalls).isEqualTo(1)
             assertThat(env.gestures.swipes).isEmpty()
         }
 

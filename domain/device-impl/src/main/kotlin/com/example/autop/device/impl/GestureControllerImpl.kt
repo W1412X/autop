@@ -19,6 +19,7 @@ import com.example.autop.device.GlobalAction
 import com.example.autop.device.InjectionFootprint
 import com.example.autop.device.InjectionResult
 import com.example.autop.device.NodeActionOutcome
+import com.example.autop.device.NodeSnapshot
 import com.example.autop.device.Rect
 import com.example.autop.device.ResolvedNode
 import com.example.autop.device.ShellInput
@@ -153,8 +154,11 @@ public class GestureControllerImpl
             path: List<Int>,
             expectedBounds: Rect,
             actionId: Int,
+            expectedNode: NodeSnapshot?,
         ): Outcome<NodeActionOutcome> {
-            val node = locate(windowId, path, expectedBounds) ?: return Outcome.Ok(NodeActionOutcome.STALE)
+            val node =
+                locate(windowId, path, expectedBounds, expectedNode)
+                    ?: return Outcome.Ok(NodeActionOutcome.STALE)
             return try {
                 Outcome.Ok(
                     if (selfAction { node.performAction(actionId) }) {
@@ -168,11 +172,12 @@ public class GestureControllerImpl
             }
         }
 
-        /** 沿子序号路径走到节点，只比对 bounds 判断是否过期（不做语义匹配）；找不到或已变化返回 null。 */
+        /** 沿子序号路径找到节点，并核对 bounds 与稳定语义身份；任何变化都按过期处理。 */
         private fun locate(
             windowId: Int,
             path: List<Int>,
             expectedBounds: Rect,
+            expectedNode: NodeSnapshot?,
         ): AccessibilityNodeInfo? {
             val service = holder.current() ?: return null
             var current: AccessibilityNodeInfo =
@@ -189,8 +194,14 @@ public class GestureControllerImpl
                     bounds.top == expectedBounds.t &&
                     bounds.right == expectedBounds.r &&
                     bounds.bottom == expectedBounds.b
-            if (!same) release(current)
-            return current.takeIf { same }
+            val currentSnapshot = if (same) NodeSnapshotReader.read(current, 0, null, 0) else null
+            val sameNode =
+                same &&
+                    expectedNode != null &&
+                    currentSnapshot != null &&
+                    NodeSnapshotIdentity.sameActionTarget(currentSnapshot, expectedNode)
+            if (!sameNode) release(current)
+            return current.takeIf { sameNode }
         }
 
         private fun release(node: AccessibilityNodeInfo) {

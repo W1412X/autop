@@ -51,6 +51,7 @@ class SwipeToolTest {
 
             assertThat(out.ok).isTrue()
             assertThat(env.gestures.swipes).hasSize(1)
+            assertThat(env.reader.snapshotCalls).isEqualTo(1)
         }
 
     private fun args(json: String): JsonObject = Json.parseToJsonElement(json).jsonObject

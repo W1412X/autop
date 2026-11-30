@@ -49,6 +49,7 @@ class InputTextToolTest {
 
             assertThat(out.ok).isTrue()
             assertThat(env.gestures.taps).hasSize(1)
+            assertThat(env.reader.snapshotCalls).isEqualTo(1)
             val setText = env.gestures.nodeActionCalls.single { it.first == ACTION_SET_TEXT }
             assertThat(setText.second.values.single()).isEqualTo("你好")
             val trace = out.trace.joinToString("\n")

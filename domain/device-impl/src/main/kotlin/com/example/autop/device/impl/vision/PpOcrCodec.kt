@@ -71,23 +71,26 @@ internal object PpOcrCodec {
     fun recInput(
         image: VisionImage,
         crop: Rect,
-    ): FloatArray {
+    ): FloatArray = FloatArray(COLOR_CHANNELS * REC_HEIGHT * REC_WIDTH).also { recInput(image, crop, it, 0) }
+
+    /** 直接写入批次张量的目标区间，避免每窗完整 CHW 数组与二次复制。 */
+    fun recInput(
+        image: VisionImage,
+        crop: Rect,
+        dst: FloatArray,
+        dstOffset: Int,
+    ) {
         val srcW = maxOf(1, crop.width)
         val srcH = maxOf(1, crop.height)
         val dstH = REC_HEIGHT
         val dstW = minOf(REC_WIDTH, maxOf(1, dstH * srcW / srcH))
         val plane = REC_HEIGHT * REC_WIDTH
-        val chw = FloatArray(COLOR_CHANNELS * plane)
         for (y in 0 until dstH) {
             for (x in 0 until dstW) {
-                val sample = sampleRec(image, crop, x, y, dstW, dstH)
-                val dst = y * REC_WIDTH + x
-                chw[dst] = sample[2] / REC_SCALE
-                chw[plane + dst] = sample[1] / REC_SCALE
-                chw[2 * plane + dst] = sample[0] / REC_SCALE
+                val pixel = y * REC_WIDTH + x
+                sampleRec(image, crop, x, y, dstW, dstH, dst, dstOffset + pixel, plane)
             }
         }
-        return chw
     }
 
     /** 框外扩（N211）：上下 10% 高、左右 5% 宽（至少 1px），钳制图内。 */
@@ -104,7 +107,8 @@ internal object PpOcrCodec {
         return if (r > l && b > t) Rect(l, t, r, b) else bounds
     }
 
-    /** 双线性取样（半像素中心，与 [StateCropCodec] 同约定）→ RGB 0..255。 */
+    /** 双线性取样（半像素中心）→ 直接写入目标 CHW 的 B/G/R 通道，无逐像素临时数组。 */
+    @Suppress("LongParameterList") // 热路径直接写目标张量；拆对象/回调会给每个像素引入新的分配
     private fun sampleRec(
         image: VisionImage,
         box: Rect,
@@ -112,21 +116,22 @@ internal object PpOcrCodec {
         cy: Int,
         dstW: Int,
         dstH: Int,
-    ): FloatArray {
+        dst: FloatArray,
+        dstOffset: Int,
+        plane: Int,
+    ) {
         val sx = (cx + HALF_PIXEL) * box.width / dstW - HALF_PIXEL
         val sy = (cy + HALF_PIXEL) * box.height / dstH - HALF_PIXEL
         val x0 = floor(sx).toInt()
         val y0 = floor(sy).toInt()
         val fx = sx - x0
         val fy = sy - y0
-        val out = FloatArray(COLOR_CHANNELS)
         for (c in 0 until COLOR_CHANNELS) {
             val top = lerpRec(channelRec(image, box, x0, y0, c), channelRec(image, box, x0 + 1, y0, c), fx)
             val bottom =
                 lerpRec(channelRec(image, box, x0, y0 + 1, c), channelRec(image, box, x0 + 1, y0 + 1, c), fx)
-            out[c] = lerpRec(top, bottom, fy)
+            dst[(COLOR_CHANNELS - 1 - c) * plane + dstOffset] = lerpRec(top, bottom, fy) / REC_SCALE
         }
-        return out
     }
 
     /** 框内 (x, y) 的通道值（越界钳制到框边，RGB 顺序）。 */

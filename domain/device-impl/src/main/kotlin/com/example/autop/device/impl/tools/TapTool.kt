@@ -30,6 +30,8 @@ import javax.inject.Singleton
 
 /** prepare 生成的执行载荷。 */
 private data class TapAction(
+    /** prepare 已读取的动作前快照，用于回放采样，避免 perform 重复读屏。 */
+    val snapshot: ScreenSnapshot,
     /** 抖动后的实际落点（屏幕像素）：坐标手势用它。 */
     val point: Point,
     val durationMs: Long,
@@ -105,6 +107,7 @@ public class TapTool
                 )
             val action =
                 TapAction(
+                    snapshot = snap,
                     point = actual,
                     durationMs = tapDurationOf(ctx, long),
                     long = long,
@@ -122,7 +125,7 @@ public class TapTool
             ctx: ToolContext,
         ): ToolOutput {
             val tap = action.payload as TapAction
-            val pre = epilogue.preSample(ctx)
+            val pre = epilogue.preSample(ctx, tap.snapshot)
             val result = gestures.tap(tap.point.x, tap.point.y, tap.durationMs)
             if (!result.ok) return errorOutput(result.error ?: injectFailed("点击"))
             val gesture = GestureShot(result, gestureJson(tap.point.x, tap.point.y, tap.durationMs))

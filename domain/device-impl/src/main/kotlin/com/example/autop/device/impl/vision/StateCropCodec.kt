@@ -40,11 +40,8 @@ internal object StateCropCodec {
         val oy = (CROP_H - nh) / 2
         for (cy in 0 until nh) {
             for (cx in 0 until nw) {
-                val sample = sample(image, box, cx, cy, nw, nh)
                 val dst = (cy + oy) * CROP_W + (cx + ox)
-                for (c in 0 until COLOR_CHANNELS) {
-                    out[c * plane + dst] = normalized(sample[c] / BYTE_MAX, c)
-                }
+                sample(image, box, cx, cy, nw, nh, out, dst, plane)
             }
         }
         return out
@@ -73,7 +70,8 @@ internal object StateCropCodec {
             CROP_W to maxOf(1, (h * CROP_W.toDouble() / w).roundToInt())
         }
 
-    /** 双线性取样（半像素中心，与 PIL BILINEAR/torch align_corners=false 同约定）→ RGB 0..255。 */
+    /** 双线性取样（半像素中心，与 PIL BILINEAR/torch align_corners=false 同约定）→ 直接写归一化 CHW。 */
+    @Suppress("LongParameterList") // 热路径直接写目标张量；拆对象/回调会给每个像素引入新的分配
     private fun sample(
         image: VisionImage,
         box: Rect,
@@ -81,20 +79,21 @@ internal object StateCropCodec {
         cy: Int,
         nw: Int,
         nh: Int,
-    ): FloatArray {
+        dst: FloatArray,
+        dstOffset: Int,
+        plane: Int,
+    ) {
         val sx = (cx + HALF_PIXEL) * box.width / nw - HALF_PIXEL
         val sy = (cy + HALF_PIXEL) * box.height / nh - HALF_PIXEL
         val x0 = floor(sx).toInt()
         val y0 = floor(sy).toInt()
         val fx = sx - x0
         val fy = sy - y0
-        val out = FloatArray(COLOR_CHANNELS)
         for (c in 0 until COLOR_CHANNELS) {
             val top = lerp(channelAt(image, box, x0, y0, c), channelAt(image, box, x0 + 1, y0, c), fx)
             val bottom = lerp(channelAt(image, box, x0, y0 + 1, c), channelAt(image, box, x0 + 1, y0 + 1, c), fx)
-            out[c] = lerp(top, bottom, fy)
+            dst[c * plane + dstOffset] = normalized(lerp(top, bottom, fy) / BYTE_MAX, c)
         }
-        return out
     }
 
     /** 框内 (x, y) 的通道值（越界钳制到框边）。 */

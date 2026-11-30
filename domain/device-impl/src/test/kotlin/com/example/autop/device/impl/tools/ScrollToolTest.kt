@@ -28,7 +28,6 @@ class ScrollToolTest {
             val env = ToolTestEnv()
             val screen = a11yScreenOf(listOf(clickableNode(1, "确定", Rect(300, 200, 700, 300))))
             env.queue(screen)
-            env.queue(screen)
             val tool = env.scrollTool()
             val ctx = env.ctx()
             val prepared =
@@ -39,6 +38,7 @@ class ScrollToolTest {
             assertThat(out.ok).isTrue()
             assertThat(env.gestures.swipes).hasSize(1)
             assertThat(env.gestures.nodeActions).isEmpty()
+            assertThat(env.reader.snapshotCalls).isEqualTo(1)
             val text = out.content.joinToString("\n") { it.toString() }
             val seen = text + out.trace.joinToString(" ")
             assertThat(seen).contains("第 1 步")

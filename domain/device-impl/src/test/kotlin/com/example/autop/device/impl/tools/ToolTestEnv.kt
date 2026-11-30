@@ -113,7 +113,15 @@ internal class ToolTestEnv {
     val observer = ScreenObserver(preparer, serializer, modes)
     private val frameMotion = FrameMotion(reader, provider)
     val epilogue =
-        ActionEpilogue(FakeStabilizer, FakeProbe, frameMotion, prompts, FakeClock(0L), FakeMonitor)
+        ActionEpilogue(
+            FakeStabilizer,
+            FakeProbe,
+            frameMotion,
+            prompts,
+            FakeClock(0L),
+            FakeMonitor,
+            serializer,
+        )
 
     private val subjects = PolicySubjectBuilder(SecureWindowCache(FakeClock(0L)))
     private val trace = ExecutionTraceRenderer(prompts)
@@ -382,6 +390,7 @@ internal class FakeGestures : GestureController {
         path: List<Int>,
         expectedBounds: Rect,
         actionId: Int,
+        expectedNode: NodeSnapshot?,
     ): Outcome<NodeActionOutcome> {
         nodeActions += actionId
         return pathError?.let { Outcome.Err(it) } ?: Outcome.Ok(pathOutcome)
@@ -431,10 +440,13 @@ internal class FakeGestures : GestureController {
 internal class FakeReader : ScreenReader {
     val snapshots = ArrayDeque<Outcome<ScreenSnapshot>>()
     var animate = false
+    var snapshotCalls = 0
+        private set
 
     private var tick = 0
 
     override suspend fun snapshot(): Outcome<ScreenSnapshot> {
+        snapshotCalls += 1
         check(snapshots.isNotEmpty()) { "no snapshot queued" }
         return snapshots.removeFirst()
     }

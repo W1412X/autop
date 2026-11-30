@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -203,6 +204,49 @@ internal class VisualParsePipelineParallelTest {
         val recognizer = Recognizer(probe) { recStarted.countDown() }
         parse(engines(probe, locator = locator, recognizer = recognizer), maxInflight = 2)
         assertThat(timedOut.get()).isFalse()
+    }
+
+    @Test
+    fun `full detector and state classifier use the gate dispatcher`() {
+        val gatePool = Executors.newSingleThreadExecutor { task -> Thread(task, "visual-gate-test") }
+        val threads = Collections.synchronizedList(mutableListOf<String>())
+        val detector =
+            object : VisualDetector {
+                override val ready = true
+                override val singleClass = false
+                override val deployConf: Double? = null
+
+                override fun detect(image: VisionImage): List<VisualDetection> {
+                    threads += Thread.currentThread().name
+                    return leaves()
+                }
+            }
+        val states =
+            object : VisualStateClassifier {
+                override val ready = true
+
+                override fun classify(
+                    image: VisionImage,
+                    detections: List<VisualDetection>,
+                ): List<VisualDetection> {
+                    threads += Thread.currentThread().name
+                    return detections
+                }
+            }
+        try {
+            runBlocking {
+                VisualParsePipeline.parse(
+                    image(),
+                    VisionEngines(detector, Locator(Probe()), Recognizer(Probe()), states),
+                    ParseOptions(minConfidence = 0.35),
+                    InferenceGate(1, gatePool.asCoroutineDispatcher()),
+                )
+            }
+
+            assertThat(threads).containsExactly("visual-gate-test", "visual-gate-test")
+        } finally {
+            gatePool.shutdownNow()
+        }
     }
 
     @Test

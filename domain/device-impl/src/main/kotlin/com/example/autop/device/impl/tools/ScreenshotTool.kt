@@ -17,12 +17,10 @@ import com.example.autop.core.common.Outcome
 import com.example.autop.core.common.getOrNull
 import com.example.autop.core.prompt.PromptRepository
 import com.example.autop.device.DeviceErrorCodes
-import com.example.autop.device.DisplayTarget
 import com.example.autop.device.Rect
 import com.example.autop.device.ScreenReader
 import com.example.autop.device.Screenshot
 import com.example.autop.device.core.PixelSize
-import com.example.autop.device.currentDisplayTarget
 import com.example.autop.device.impl.ContentAreaProvider
 import com.example.autop.device.impl.ProcessedShot
 import com.example.autop.device.impl.ScreenshotProcessor
@@ -91,11 +89,9 @@ public class ScreenshotTool
                 toolError(DeviceErrorCodes.SCREENSHOT_FAILED, "截图数据不可用")
             } else {
                 val screen = PixelSize(bitmap.width, bitmap.height)
-                val base =
-                    when (val target = currentDisplayTarget()) {
-                        is DisplayTarget.Background -> Rect(0, 0, target.width, target.height)
-                        else -> contentAreas.base()
-                    }
+                // 与 ScreenSerializer/坐标工具共用同一内容区；后台按当前显示目标取缓存，
+                // 不能固定用虚拟屏全屏尺寸，否则 hideSystemDecoration 开启时图树坐标会错位。
+                val base = contentAreas.base()
                 val point = mark?.let { markPointOf(screen, it.x, it.y, base) }
                 val processed =
                     try {

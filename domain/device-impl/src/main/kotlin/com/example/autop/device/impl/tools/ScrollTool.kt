@@ -143,7 +143,7 @@ public class ScrollTool
             ctx: ToolContext,
         ): ToolOutput {
             val scroll = action.payload as ScrollAction
-            val pre = epilogue.preSample(ctx)
+            val pre = epilogue.preSample(ctx, scroll.snapshot)
             var snap = scroll.snapshot
             var firstGesture: JsonObject? = null
             val trace = mutableListOf<String>()

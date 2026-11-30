@@ -16,6 +16,7 @@ import com.example.autop.agent.ThreadStore
 import com.example.autop.agent.ThreadSummary
 import com.example.autop.agent.ToolContext
 import com.example.autop.core.common.AppError
+import com.example.autop.core.common.AppErrorException
 import com.example.autop.core.common.Outcome
 import com.example.autop.core.common.RunId
 import com.example.autop.core.common.RunMode
@@ -51,6 +52,7 @@ import com.example.autop.device.impl.ServiceHolder
 import com.example.autop.device.impl.SnapshotCapturer
 import com.example.autop.device.impl.SnapshotSerializer
 import com.example.autop.device.impl.WindowRedactor
+import com.example.autop.device.impl.bgdisplay.route.BackgroundUiStabilizer
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -150,6 +152,30 @@ class ActionEpilogueTest {
         }
 
     @Test
+    fun `background stability sampling propagates fatal display errors`() =
+        runTest {
+            val failure = AppError("device.bg_released", "released", abortRun = true)
+            val epilogue = epilogue(RecordingProbe(Outcome.Err(failure)), RecordingMonitor(), SamplingStabilizer)
+            val display = DisplayTarget.Background(RunId("test"), 8, 720, 1600, 320)
+
+            val error =
+                withContext(display) {
+                    runCatching {
+                        epilogue.finish(
+                            ctx(quiet = true),
+                            "已点击",
+                            null,
+                            ReplayInput("tool.tap", JsonObject(emptyMap())),
+                            null,
+                        )
+                    }.exceptionOrNull()
+                }
+
+            assertThat(error).isInstanceOf(AppErrorException::class.java)
+            assertThat((error as AppErrorException).error).isEqualTo(failure)
+        }
+
+    @Test
     fun `preSample uses a11y probe when no observation yet`() =
         runTest {
             val probe = RecordingProbe(Outcome.Ok(sample()))
@@ -175,6 +201,49 @@ class ActionEpilogueTest {
             val pre = epilogue.preSample(ctx)
 
             assertThat(pre).isNotNull()
+            assertThat(probe.calls).isEqualTo(0)
+        }
+
+    @Test
+    fun `preSample reuses prepared a11y snapshot without probing`() =
+        runTest {
+            val probe = RecordingProbe(Outcome.Err(AppError("test.unused", "probe should not run")))
+            val epilogue = epilogue(probe, RecordingMonitor())
+
+            val pre = epilogue.preSample(ctx(), preparedSnapshot())
+
+            assertThat(pre).isNotNull()
+            assertThat(pre?.observeMode).isEqualTo(ObserveMode.A11Y.id)
+            assertThat(pre?.packageName).isEqualTo("com.example.prepared")
+            assertThat(pre?.activity).isEqualTo("com.example.prepared.MainActivity")
+            assertThat(probe.calls).isEqualTo(0)
+        }
+
+    @Test
+    fun `quietActions does not sample even with prepared snapshot`() =
+        runTest {
+            val probe = RecordingProbe(Outcome.Ok(sample()))
+            val epilogue = epilogue(probe, RecordingMonitor())
+
+            val pre = epilogue.preSample(ctx(quiet = true), preparedSnapshot())
+
+            assertThat(pre).isNull()
+            assertThat(probe.calls).isEqualTo(0)
+        }
+
+    @Test
+    fun `prepared a11y snapshot does not replace visual observation sample`() =
+        runTest {
+            val reader = FakeReader(jpegBytes(GRAY))
+            val visual = FakeVisual(listOf(visualTree("条目")))
+            val probe = RecordingProbe(Outcome.Err(AppError("test.unused", "probe should not run")))
+            val (observer, epilogue) = fixture(reader, visual, probe)
+            val ctx = ctx()
+            okOf(observer.observe(ctx, ObserveSelection.Explicit(ObserveMode.VISUAL)))
+
+            val pre = epilogue.preSample(ctx, preparedSnapshot())
+
+            assertThat(pre?.observeMode).isEqualTo(ObserveMode.VISUAL.id)
             assertThat(probe.calls).isEqualTo(0)
         }
 
@@ -220,16 +289,88 @@ class ActionEpilogueTest {
             assertThat(monitor.windows).isEmpty()
         }
 
+    @Test
+    fun `background sampling failure is not reported as stable`() =
+        runTest {
+            val epilogue =
+                epilogue(
+                    RecordingProbe(Outcome.Err(AppError("test.temporary", "temporarily unavailable"))),
+                    RecordingMonitor(),
+                    BackgroundUiStabilizer(
+                        object : com.example.autop.core.common.Clock {
+                            override fun nowMillis(): Long = testScheduler.currentTime
+                        },
+                    ),
+                )
+            val display = DisplayTarget.Background(RunId("test"), 8, 720, 1600, 320)
+
+            val output =
+                withContext(display) {
+                    epilogue.finish(
+                        ctx(quiet = true),
+                        "done",
+                        waitMs = null,
+                        replay = ReplayInput("tool.tap", JsonObject(emptyMap())),
+                        pre = null,
+                    )
+                }
+
+            assertThat(output.content.filterIsInstance<com.example.autop.llm.Block.Text>()).hasSize(2)
+        }
+
+    @Test
+    fun `background visual stability accepts equivalent consecutive frames`() =
+        runTest {
+            val reader = FakeReader(jpegBytes(GRAY))
+            val visual = FakeVisual(listOf(visualTree("条目")))
+            val sampling = SamplingSequenceStabilizer
+            val (observer, epilogue) =
+                fixture(reader, visual, RecordingProbe(Outcome.Ok(sample())), sampling)
+            val ctx = ctx(quiet = true)
+            okOf(observer.observe(ctx, ObserveSelection.Explicit(ObserveMode.VISUAL)))
+            val display = DisplayTarget.Background(RunId("test"), 8, 720, 1600, 320)
+
+            withContext(display) {
+                epilogue.finish(
+                    ctx,
+                    "done",
+                    waitMs = null,
+                    replay = ReplayInput("tool.tap", JsonObject(emptyMap())),
+                    pre = null,
+                )
+            }
+
+            assertThat(sampling.fingerprints).hasSize(3)
+            assertThat(sampling.fingerprints[0]).isNull()
+            assertThat(sampling.fingerprints[1]).isNotNull()
+            assertThat(sampling.fingerprints[1]).isEqualTo(sampling.fingerprints[2])
+        }
+
     private fun epilogue(
         probe: ReplayStateProbe,
         monitor: UserActivityMonitor,
         stabilizer: UiStabilizer = FakeStabilizer,
-    ): ActionEpilogue = ActionEpilogue(stabilizer, probe, frameMotion(), FakePromptRepository(), FakeClock(0L), monitor)
+    ): ActionEpilogue =
+        ActionEpilogue(
+            stabilizer,
+            probe,
+            frameMotion(),
+            FakePromptRepository(),
+            FakeClock(0L),
+            monitor,
+            SnapshotSerializer(
+                SerializerRulesLoader(context),
+                NoRedaction,
+                AppIdentity(context),
+                FakePromptRepository(),
+            ),
+        )
 
     private fun fixture(
         reader: FakeReader,
         visual: FakeVisual,
         probe: ReplayStateProbe,
+        stabilizer: UiStabilizer = FakeStabilizer,
     ): Pair<ScreenObserver, ActionEpilogue> {
         val prompts = FakePromptRepository()
         val contentAreas = ContentAreaProvider(provider)
@@ -249,7 +390,16 @@ class ActionEpilogueTest {
         val modes = ObserveModeResolver(holder, visual, prompts)
         val preparer = ScreenPreparer(reader, capturer, visual, serializer)
         val observer = ScreenObserver(preparer, serializer, modes)
-        val epilogue = ActionEpilogue(FakeStabilizer, probe, frameMotion(), prompts, FakeClock(0L), RecordingMonitor())
+        val epilogue =
+            ActionEpilogue(
+                stabilizer,
+                probe,
+                FrameMotion(reader, provider),
+                prompts,
+                FakeClock(0L),
+                RecordingMonitor(),
+                serializer,
+            )
         return Pair(observer, epilogue)
     }
 
@@ -266,6 +416,20 @@ class ActionEpilogueTest {
             keys = emptyList(),
             semanticsVersion = 3,
             observeMode = "a11y",
+        )
+
+    private fun preparedSnapshot(): ScreenSnapshot =
+        ScreenSnapshot(
+            capturedAt = 1L,
+            windows = emptyList(),
+            nodes = emptyList(),
+            foregroundPackage = "com.example.prepared",
+            activity = "com.example.prepared.MainActivity",
+            screenWidth = 1080,
+            screenHeight = 1920,
+            rotation = 0,
+            keyguardLocked = false,
+            truncated = false,
         )
 
     private fun <T> okOf(outcome: Outcome<T>): T =
@@ -340,6 +504,32 @@ class ActionEpilogueTest {
             firstEventTimeoutMs: Long,
             sampleFingerprint: suspend () -> String?,
         ): StableWait = StableWait(0L, settled = true)
+    }
+
+    private object SamplingStabilizer : UiStabilizer {
+        override suspend fun awaitStable(
+            quietMs: Long,
+            maxWaitMs: Long,
+            firstEventTimeoutMs: Long,
+            sampleFingerprint: suspend () -> String?,
+        ): StableWait {
+            sampleFingerprint()
+            return StableWait(0L, settled = true)
+        }
+    }
+
+    private object SamplingSequenceStabilizer : UiStabilizer {
+        val fingerprints = mutableListOf<String?>()
+
+        override suspend fun awaitStable(
+            quietMs: Long,
+            maxWaitMs: Long,
+            firstEventTimeoutMs: Long,
+            sampleFingerprint: suspend () -> String?,
+        ): StableWait {
+            repeat(3) { fingerprints += sampleFingerprint() }
+            return StableWait(0L, settled = true)
+        }
     }
 
     private class RecordingStabilizer : UiStabilizer {

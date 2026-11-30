@@ -4,12 +4,13 @@
  */
 package com.example.autop.device.impl.observation
 
-import android.graphics.BitmapFactory
+import com.example.autop.core.common.Outcome
 import com.example.autop.core.common.getOrNull
 import com.example.autop.core.config.ConfigProvider
 import com.example.autop.core.config.DeviceChangeSection
 import com.example.autop.core.config.DeviceConfig
 import com.example.autop.device.ScreenReader
+import com.example.autop.device.impl.withBitmap
 import com.example.autop.device.impl.vision.FrameSignature
 import com.example.autop.device.impl.vision.VisualFrameDiff
 import com.example.autop.device.impl.vision.frameSignatureOf
@@ -25,16 +26,16 @@ public class FrameMotion
         private val configProvider: ConfigProvider,
     ) {
         /** 截图并计算帧签名；截图失败返回 null。 */
-        internal suspend fun capture(): FrameSignature? {
-            val shot = screenReader.screenshot().getOrNull() ?: return null
-            val bytes = shot.jpegBytes ?: return null
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            return try {
-                frameSignatureOf(bitmap)
-            } finally {
-                bitmap.recycle()
+        internal suspend fun capture(): FrameSignature? = captureResult().getOrNull()
+
+        /** 保留截图错误，供后台稳定等待区分临时无帧与显示会话失效。 */
+        internal suspend fun captureResult(): Outcome<FrameSignature?> =
+            when (val shot = screenReader.screenshot()) {
+                is Outcome.Err -> shot
+                is Outcome.Ok -> {
+                    Outcome.Ok(shot.value.withBitmap { bitmap -> bitmap?.let(::frameSignatureOf) })
+                }
             }
-        }
 
         /** 两帧是否视为同一画面（Hamming ≤ frameMaxHamming 且 SSIM ≥ frameMinSsim）。 */
         internal fun same(

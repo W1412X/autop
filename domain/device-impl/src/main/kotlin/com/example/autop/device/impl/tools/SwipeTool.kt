@@ -175,7 +175,7 @@ public class SwipeTool
             ctx: ToolContext,
         ): ToolOutput {
             val swipe = action.payload as SwipeGesture
-            val pre = epilogue.preSample(ctx)
+            val pre = epilogue.preSample(ctx, swipe.snapshot)
             val result =
                 gestures.swipe(
                     swipe.from.x,

@@ -74,9 +74,11 @@ internal object VisualParsePipeline {
     ): VisualParseResult? {
         if (!engines.ready) return null
         val floor = engines.detector.deployConf ?: options.minConfidence
-        val kept = engines.detector.detect(image).filter { it.confidence >= floor && inArea(it.bounds, options.area) }
+        val kept =
+            gate.run { engines.detector.detect(image) }
+                .filter { it.confidence >= floor && inArea(it.bounds, options.area) }
         val refined = categorize(engines.detector, kept, image)
-        val finalDets = engines.states.classify(image, refined)
+        val finalDets = gate.run { engines.states.classify(image, refined) }
         val analysis = VisualTreeBuilder.analyze(finalDets)
         val collected = collectLeaves(image, analysis, engines, options, gate)
         val tree =

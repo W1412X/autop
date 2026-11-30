@@ -116,7 +116,7 @@ public class TapNodeTool
             ctx: ToolContext,
         ): ToolOutput {
             val tap = action.payload as NodeTapAction
-            val pre = epilogue.preSample(ctx)
+            val pre = epilogue.preSample(ctx, tap.target.snapshot)
             val label = if (tap.long) ACTION_LONG_CLICK else ACTION_CLICK
             val actionId = if (tap.long) NodeActionIds.LONG_CLICK else NodeActionIds.CLICK
             val result =
@@ -125,6 +125,7 @@ public class TapNodeTool
                     tap.target.target.path,
                     tap.target.live.bounds,
                     actionId,
+                    tap.target.live,
                 )
             when (result) {
                 is Outcome.Err -> return errorOutput(result.error)

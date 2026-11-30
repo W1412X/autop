@@ -69,7 +69,7 @@ internal class OnnxTextRecognizer(
     ): List<CtcResult> {
         val plane = COLOR_CHANNELS * PpOcrCodec.REC_HEIGHT * PpOcrCodec.REC_WIDTH
         val batch = FloatArray(windows.size * plane)
-        windows.forEachIndexed { i, crop -> PpOcrCodec.recInput(image, crop).copyInto(batch, i * plane) }
+        windows.forEachIndexed { i, crop -> PpOcrCodec.recInput(image, crop, batch, i * plane) }
         val env = OrtEnvironment.getEnvironment()
         val shape =
             longArrayOf(

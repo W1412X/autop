@@ -32,7 +32,6 @@ class TapToolTest {
             val env = ToolTestEnv()
             val screen = a11yScreenOf(listOf(clickableNode(1, "确定", Rect(300, 200, 700, 300))))
             env.queue(screen)
-            env.queue(screen)
             val tool = env.tapTool()
             val ctx = env.ctx()
             val prepared = okOf(tool.prepare(args(), ctx))
@@ -42,6 +41,7 @@ class TapToolTest {
             assertThat(out.ok).isTrue()
             assertThat(env.gestures.taps).hasSize(1)
             assertThat(env.gestures.nodeActions).isEmpty()
+            assertThat(env.reader.snapshotCalls).isEqualTo(1)
             val text = out.content.joinToString("\n") { it.toString() }
             val seen = text + out.trace.joinToString(" ")
             assertThat(seen).contains("执行：坐标手势")
@@ -71,7 +71,6 @@ class TapToolTest {
             val env = ToolTestEnv()
             env.gestures.tapError = AppError(DeviceErrorCodes.BG_RELEASED, "后台显示会话已释放")
             val screen = a11yScreenOf(emptyList())
-            env.queue(screen)
             env.queue(screen)
             val tool = env.tapTool()
             val ctx = env.ctx()
@@ -106,7 +105,6 @@ class TapToolTest {
                 },
             )
             val screen = a11yScreenOf(emptyList()).copy(contentArea = Rect(0, 100, 1080, 1820))
-            env.queue(screen)
             env.queue(screen)
             val tool = env.tapTool()
             val ctx = env.ctx()

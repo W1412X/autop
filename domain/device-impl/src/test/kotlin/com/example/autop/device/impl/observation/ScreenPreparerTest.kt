@@ -5,6 +5,7 @@
 package com.example.autop.device.impl.observation
 
 import android.content.Context
+import android.graphics.Bitmap
 import com.example.autop.agent.EventPayload
 import com.example.autop.agent.RunScopedValues
 import com.example.autop.agent.ThreadEvent
@@ -96,6 +97,21 @@ class ScreenPreparerTest {
             check(got is Outcome.Err)
             assertThat(got.error.code).isEqualTo(DeviceErrorCodes.VISUAL_PARSE_FAILED)
             assertThat(got.error.message).isEqualTo("boom")
+        }
+
+    @Test
+    fun `visual parser borrows decoded handle and bitmap is recycled on failure`() =
+        runTest {
+            val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+            val visual = FakeVisual(boom = IllegalStateException("boom"))
+            val reader = FakeReader(Outcome.Ok(Screenshot(width = 2, height = 2, handle = bitmap)))
+            val preparer = fixture(reader, visual)
+
+            val got = preparer.prepare(ctx(), ObserveMode.VISUAL, listOf(ObserveMode.VISUAL))
+
+            check(got is Outcome.Err)
+            assertThat(visual.lastFrame?.imageHandle).isSameInstanceAs(bitmap)
+            assertThat(bitmap.isRecycled).isTrue()
         }
 
     @Test
@@ -243,8 +259,10 @@ class ScreenPreparerTest {
         private val boom: Throwable? = null,
     ) : VisualScreenParser {
         override val available: Boolean = true
+        var lastFrame: VisualFrame? = null
 
         override suspend fun synthesize(frame: VisualFrame): VisualTree {
+            lastFrame = frame
             boom?.let { throw it }
             error("synthesize should not succeed in this test")
         }

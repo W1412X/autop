@@ -141,7 +141,6 @@ class TapNodeToolTest {
             val env = ToolTestEnv()
             recordA11y(env)
             env.queue(a11yScreenOf(listOf(clickableNode(1, "确定", LIVE_BOUNDS))))
-            env.queue(a11yScreenOf(listOf(clickableNode(1, "确定", LIVE_BOUNDS))))
             val ctx = env.ctx()
             val prepared = okOf(prepare(env, ctx, id = 1))
             // 策略主体取实时节点（实时文本）。
@@ -152,6 +151,7 @@ class TapNodeToolTest {
             assertThat(out.ok).isTrue()
             assertThat(env.gestures.taps).isEmpty()
             assertThat(env.gestures.nodeActions).hasSize(1)
+            assertThat(env.reader.snapshotCalls).isEqualTo(1)
             val text = out.content.joinToString("\n") { it.toString() }
             val seen = text + out.trace.joinToString(" ")
             assertThat(text).contains("已对节点 #1 执行 ACTION_CLICK")

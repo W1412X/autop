@@ -84,7 +84,7 @@ public class WaitTool
             val waitCfg = ctx.config[DeviceConfig.WAIT]
             val requested = timeoutMs ?: waitCfg.defaultTimeoutMs
             val timeout = requested.coerceIn(0, maxWaitMs(ctx))
-            val deadline = clock.nowMillis() + timeout
+            val deadline = clock.elapsedMillis() + timeout
             val satisfied =
                 awaitCondition(
                     until = until,
@@ -160,9 +160,11 @@ internal suspend fun awaitCondition(
     clock: Clock,
     snapshot: suspend (degraded: Boolean) -> Outcome<ScreenSnapshot>,
 ): Boolean {
-    while (clock.nowMillis() < deadline) {
+    while (clock.elapsedMillis() < deadline) {
         if (conditionSatisfied(until, snapshot)) return true
-        delay(pollMs)
+        val remaining = deadline - clock.elapsedMillis()
+        if (remaining <= 0) return false
+        delay(minOf(pollMs.coerceAtLeast(1L), remaining))
     }
     return false
 }
@@ -179,14 +181,15 @@ internal suspend fun conditionSatisfied(
     val appear = until.str("text_appears")
     val disappear = until.str("text_disappears")
     val textNeeded = appear != null || disappear != null
-    val pkgSnap = if (pkg != null) snapshot(true).getOrNull() else null
-    val textSnap = if (textNeeded) snapshot(false).getOrNull() else null
-    val pkgMissing = pkg != null && pkgSnap == null
-    val textMissing = textNeeded && textSnap == null
-    if (pkgMissing || textMissing) return false
-    val packageOk = pkg == null || pkgSnap?.foregroundPackage == pkg
-    val textOk = !textNeeded || textConditionSatisfied(appear, disappear, textSnap)
-    return packageOk && textOk
+    // 含文字条件时完整快照已同时带前台包名，只采一次，避免混合条件每轮双采。
+    if (textNeeded) {
+        val snapshot = snapshot(false).getOrNull() ?: return false
+        if (pkg != null && snapshot.foregroundPackage != pkg) return false
+        return textConditionSatisfied(appear, disappear, snapshot)
+    }
+    // 仅判断包名时仍走轻量降级快照，应用屏蔽无障碍节点也能等待。
+    val snapshot = if (pkg != null) snapshot(true).getOrNull() else null
+    return pkg == null || snapshot?.foregroundPackage == pkg
 }
 
 private fun textConditionSatisfied(

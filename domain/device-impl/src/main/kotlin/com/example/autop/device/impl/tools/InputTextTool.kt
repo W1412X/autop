@@ -48,6 +48,8 @@ import javax.inject.Singleton
 
 /** prepare 生成的执行载荷。 */
 private data class InputAction(
+    /** prepare 已读取的动作前快照，用于回放采样。 */
+    val snapshot: ScreenSnapshot,
     val text: String,
     val append: Boolean,
     val submit: Boolean,
@@ -162,6 +164,7 @@ public class InputTextTool
                 )
             val action =
                 InputAction(
+                    snapshot = snap,
                     text = text,
                     append = args.str("mode") == MODE_APPEND,
                     submit = args.bool("submit") == true,
@@ -502,7 +505,7 @@ public class InputTextTool
             ctx: ToolContext,
         ): ToolOutput {
             val input = action.payload as InputAction
-            val pre = epilogue.preSample(ctx)
+            val pre = epilogue.preSample(ctx, input.snapshot)
             val steps = mutableListOf<String>()
             val gesture =
                 input.clickPoint?.let {

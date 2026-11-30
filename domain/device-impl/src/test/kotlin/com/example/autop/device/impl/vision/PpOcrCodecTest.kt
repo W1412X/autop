@@ -51,6 +51,24 @@ internal class PpOcrCodecTest {
     }
 
     @Test
+    fun `direct batch write matches standalone input and preserves other windows`() {
+        val image = VisionImage(37, 19, IntArray(37 * 19) { (it * 0x010101) or 0xFF000000.toInt() })
+        val crop = Rect(2, 1, 35, 18)
+        val plane = PpOcrCodec.REC_HEIGHT * PpOcrCodec.REC_WIDTH
+        val batch = FloatArray(3 * plane + 11) { -1f }
+        val offset = 7
+        batch.fill(0f, offset, offset + 3 * plane)
+
+        PpOcrCodec.recInput(image, crop, batch, offset)
+
+        val expected = PpOcrCodec.recInput(image, crop)
+        assertThat(batch.copyOfRange(offset, offset + expected.size)).isEqualTo(expected)
+        assertThat(batch.copyOfRange(0, offset)).isEqualTo(FloatArray(offset) { -1f })
+        assertThat(batch.copyOfRange(offset + expected.size, batch.size))
+            .isEqualTo(FloatArray(batch.size - offset - expected.size) { -1f })
+    }
+
+    @Test
     fun `rec crop expands bounds to protect strokes`() {
         // 框外贴边的笔画（白列 x=45..49）被外扩采样进来；不外扩时最左列是框内黑。
         val pixels = IntArray(100 * 100) { 0xFF000000.toInt() }

@@ -122,7 +122,7 @@ public class ScrollNodeTool
             ctx: ToolContext,
         ): ToolOutput {
             val scroll = action.payload as NodeScrollAction
-            val pre = epilogue.preSample(ctx)
+            val pre = epilogue.preSample(ctx, scroll.target.snapshot)
             val actionId = NodeActionIds.scrollActionOf(scroll.direction)
             val label = NodeActionIds.scrollLabelOf(scroll.direction)
             val stepTraces = mutableListOf<String>()
@@ -134,6 +134,7 @@ public class ScrollNodeTool
                         scroll.target.target.path,
                         scroll.target.live.bounds,
                         actionId,
+                        scroll.target.live,
                     )
                 val error =
                     when (result) {

@@ -116,6 +116,32 @@ class WaitConditionTest {
         }
 
     @Test
+    fun `mixed conditions collect one full snapshot per check`() =
+        runTest {
+            var fullReads = 0
+            var degradedReads = 0
+            val satisfied =
+                conditionSatisfied(
+                    until = untilOf("""{"package_is":"com.tencent.mm","text_appears":"龙梦哥"}"""),
+                    snapshot = { degraded ->
+                        if (degraded) {
+                            degradedReads += 1
+                            Outcome.Ok(screenOf(foreground = "com.tencent.mm"))
+                        } else {
+                            fullReads += 1
+                            Outcome.Ok(
+                                screenOf(foreground = "com.tencent.mm", nodes = listOf(leaf("龙梦哥"))),
+                            )
+                        }
+                    },
+                )
+
+            assertThat(satisfied).isTrue()
+            assertThat(fullReads).isEqualTo(1)
+            assertThat(degradedReads).isEqualTo(0)
+        }
+
+    @Test
     fun `awaitCondition gives up after deadline without satisfaction`() =
         runTest {
             val satisfied =
@@ -132,6 +158,33 @@ class WaitConditionTest {
                 )
 
             assertThat(satisfied).isFalse()
+        }
+
+    @Test
+    fun `awaitCondition caps final poll at deadline`() =
+        runTest {
+            var reads = 0
+            val clock =
+                object : Clock {
+                    override fun nowMillis(): Long = testScheduler.currentTime + DAY_MS
+
+                    override fun elapsedMillis(): Long = testScheduler.currentTime
+                }
+            val satisfied =
+                awaitCondition(
+                    until = untilOf("""{"package_is":"com.tencent.mm"}"""),
+                    deadline = 100L,
+                    pollMs = 80L,
+                    clock = clock,
+                    snapshot = {
+                        reads++
+                        Outcome.Ok(screenOf(foreground = "com.android.launcher"))
+                    },
+                )
+
+            assertThat(satisfied).isFalse()
+            assertThat(reads).isEqualTo(2)
+            assertThat(testScheduler.currentTime).isEqualTo(100)
         }
 
     @Test
@@ -188,6 +241,8 @@ class WaitConditionTest {
             flags = NodeFlags.VISIBLE,
         )
 }
+
+private const val DAY_MS = 86_400_000L
 
 /** 每次读取前进 1 秒的时钟：让等待循环能越过 deadline（runTest 的 delay 是虚拟即时）。 */
 private class TickingClock : Clock {

@@ -4,7 +4,7 @@
  */
 package com.example.autop.device.impl.observation
 
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import com.example.autop.agent.ToolContext
 import com.example.autop.core.common.AppError
 import com.example.autop.core.common.Outcome
@@ -29,6 +29,7 @@ import com.example.autop.device.currentDisplayTarget
 import com.example.autop.device.impl.SnapshotCapturer
 import com.example.autop.device.impl.SnapshotSerializer
 import com.example.autop.device.impl.deviceHistory
+import com.example.autop.device.impl.withBitmap
 import com.example.autop.device.impl.vision.FrameSignature
 import com.example.autop.device.impl.vision.frameSignatureOf
 import kotlinx.coroutines.CancellationException
@@ -148,26 +149,28 @@ public class ScreenPreparer
                     is Outcome.Err -> return got
                     is Outcome.Ok -> got.value
                 }
-            val timeoutMs = config[DeviceConfig.VISION].timeoutMs
-            val tree =
-                try {
-                    withTimeout(timeoutMs) { visualParser.synthesize(frameOf(shot, base, config)) }
-                } catch (e: TimeoutCancellationException) {
-                    return Outcome.Err(visualParseFailed("visual parse timeout (${timeoutMs}ms)", e))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    return Outcome.Err(visualParseFailed(e.message ?: e.javaClass.simpleName, e))
-                } ?: return Outcome.Err(visualParseFailed("visual parse failed: unreadable frame", null))
-            val snap = adoptVisualTree(base, tree)
-            return Outcome.Ok(
-                Prepared(
-                    mode = ObserveMode.VISUAL,
-                    snapshot = snap,
-                    serialized = serializer.serialize(snap, ObserveMode.VISUAL, config, effective),
-                    frame = signatureOf(shot),
-                ),
-            )
+            return shot.withBitmap { bitmap ->
+                val timeoutMs = config[DeviceConfig.VISION].timeoutMs
+                val tree =
+                    try {
+                        withTimeout(timeoutMs) { visualParser.synthesize(frameOf(shot, bitmap, base, config)) }
+                    } catch (e: TimeoutCancellationException) {
+                        return@withBitmap Outcome.Err(visualParseFailed("visual parse timeout (${timeoutMs}ms)", e))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        return@withBitmap Outcome.Err(visualParseFailed(e.message ?: e.javaClass.simpleName, e))
+                    } ?: return@withBitmap Outcome.Err(visualParseFailed("visual parse failed: unreadable frame", null))
+                val snap = adoptVisualTree(base, tree)
+                Outcome.Ok(
+                    Prepared(
+                        mode = ObserveMode.VISUAL,
+                        snapshot = snap,
+                        serialized = serializer.serialize(snap, ObserveMode.VISUAL, config, effective),
+                        frame = bitmap?.let(::frameSignatureOf),
+                    ),
+                )
+            }
         }
 
         /** 视觉伪树替换：保留前台/尺寸信息，窗口收敛为单个 APPLICATION 窗口（§3.2）。 */
@@ -192,6 +195,7 @@ public class ScreenPreparer
 
         private fun frameOf(
             shot: Screenshot,
+            bitmap: Bitmap?,
             base: ScreenSnapshot,
             config: ConfigSnapshot,
         ): VisualFrame =
@@ -207,17 +211,8 @@ public class ScreenPreparer
                     } else {
                         Rect(0, 0, base.screenWidth, base.screenHeight)
                     },
+                imageHandle = bitmap,
             )
-
-        private fun signatureOf(shot: Screenshot): FrameSignature? {
-            val bytes = shot.jpegBytes ?: return null
-            val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
-            return try {
-                frameSignatureOf(bitmap)
-            } finally {
-                bitmap.recycle()
-            }
-        }
 
         private fun visualParseFailed(
             message: String,
