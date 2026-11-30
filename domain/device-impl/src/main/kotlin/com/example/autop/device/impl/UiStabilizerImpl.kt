@@ -37,7 +37,7 @@ public class UiStabilizerImpl
             coroutineScope {
                 val spec =
                     WaitSpec(
-                        start = clock.nowMillis(),
+                        start = clock.elapsedMillis(),
                         quietMs = quietMs,
                         maxWaitMs = maxWaitMs,
                         firstEventTimeoutMs = firstEventTimeoutMs,
@@ -49,7 +49,9 @@ public class UiStabilizerImpl
                     launch(start = CoroutineStart.UNDISPATCHED) {
                         eventBus.events.collect { event ->
                             // 自家窗口（盾、指示、悬浮球等）的重排不是目标界面的变化，不计入稳定等待（ADR-0014）。
-                            if (event.type in STABILIZE_EVENTS && !event.isSelfOrigin) lastEventAt = clock.nowMillis()
+                            if (event.type in STABILIZE_EVENTS && !event.isSelfOrigin) {
+                                lastEventAt = clock.elapsedMillis()
+                            }
                         }
                     }
                 try {
@@ -67,22 +69,24 @@ public class UiStabilizerImpl
         ): StableWait =
             when {
                 !awaitFirstEvent(spec, lastEventAt) -> StableWait(NO_WAIT, settled = true)
-                awaitQuiet(spec, lastEventAt) -> StableWait(clock.nowMillis() - spec.start, settled = true)
+                awaitQuiet(spec, lastEventAt) -> StableWait(clock.elapsedMillis() - spec.start, settled = true)
                 fingerprintStable(spec.pollMs, sampleFingerprint) -> {
-                    StableWait(clock.nowMillis() - spec.start, settled = true)
+                    StableWait(clock.elapsedMillis() - spec.start, settled = true)
                 }
-                else -> StableWait(spec.maxWaitMs, settled = false)
+                else -> StableWait(clock.elapsedMillis() - spec.start, settled = false)
             }
 
-        /** ① 等第一个事件，最多 firstEventTimeoutMs；一直没有事件返回 false。 */
+        /** ① 等第一个事件；首事件阶段也受总上限约束，避免短 wait_ms 被 firstEventTimeoutMs 放大。 */
         private suspend fun awaitFirstEvent(
             spec: WaitSpec,
             lastEventAt: () -> Long?,
         ): Boolean {
+            val deadline = minOf(spec.firstEventTimeoutMs, spec.maxWaitMs)
             while (true) {
                 if (lastEventAt() != null) return true
-                if (clock.nowMillis() - spec.start >= spec.firstEventTimeoutMs) return false
-                delay(spec.pollMs)
+                val elapsed = clock.elapsedMillis() - spec.start
+                if (elapsed >= deadline) return false
+                delay(minOf(spec.pollMs, deadline - elapsed))
             }
         }
 
@@ -92,10 +96,10 @@ public class UiStabilizerImpl
             lastEventAt: () -> Long?,
         ): Boolean {
             while (true) {
-                val now = clock.nowMillis()
+                val now = clock.elapsedMillis()
                 if (now - (lastEventAt() ?: spec.start) >= spec.quietMs) return true
                 if (now - spec.start >= spec.maxWaitMs) return false
-                delay(spec.pollMs)
+                delay(minOf(spec.pollMs, spec.maxWaitMs - (now - spec.start)))
             }
         }
 

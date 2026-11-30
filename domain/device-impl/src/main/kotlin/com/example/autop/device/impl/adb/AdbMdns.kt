@@ -20,8 +20,13 @@ class AdbMdns(
     private val serviceType: String,
     private val onPortChanged: (Int) -> Unit,
 ) {
+    @Volatile
     private var registered = false
+
+    @Volatile
     private var running = false
+    @Volatile
+    private var stopWhenStarted = false
     private var serviceName: String? = null
     private val listener = DiscoveryListener(this)
     private val nsdManager: NsdManager = context.getSystemService(NsdManager::class.java)
@@ -29,29 +34,39 @@ class AdbMdns(
     fun start() {
         if (running) return
         running = true
+        stopWhenStarted = false
         if (!registered) {
             nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, listener)
         }
     }
 
     fun stop() {
-        if (!running) return
+        if (!running && !stopWhenStarted) return
         running = false
+        stopWhenStarted = !registered
         if (registered) {
+            registered = false
             nsdManager.stopServiceDiscovery(listener)
         }
     }
 
     private fun onDiscoveryStart() {
+        // stop() 可能早于系统 started 回调；此时必须补发停止，不能留下发现监听。
+        if (!running) {
+            stopWhenStarted = false
+            nsdManager.stopServiceDiscovery(listener)
+            return
+        }
         registered = true
     }
 
     private fun onDiscoveryStop() {
         registered = false
+        stopWhenStarted = false
     }
 
     private fun onServiceFound(info: NsdServiceInfo) {
-        nsdManager.resolveService(info, ResolveListener(this))
+        if (running) nsdManager.resolveService(info, ResolveListener(this))
     }
 
     private fun onServiceLost(info: NsdServiceInfo) {

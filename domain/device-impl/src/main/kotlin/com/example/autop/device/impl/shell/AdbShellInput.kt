@@ -191,7 +191,14 @@ public class AdbShellInput
         /** 向端口发起 TLS 连接，失败清端口缓存。 */
         private fun openClient(port: Int): AdbClient? =
             runCatching {
-                AdbClient(ADB_HOST, port, key).also { it.connect() }
+                val client = AdbClient(ADB_HOST, port, key)
+                try {
+                    client.connect()
+                    client
+                } catch (e: Throwable) {
+                    runCatching { client.close() }
+                    throw e
+                }
             }.getOrElse { error ->
                 Log.w(TAG, "connect to adbd failed on port $port", error)
                 connectPorts.forget()

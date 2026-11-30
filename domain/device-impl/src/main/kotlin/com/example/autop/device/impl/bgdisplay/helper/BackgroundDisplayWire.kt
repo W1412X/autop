@@ -35,6 +35,8 @@ internal object BackgroundDisplayWire {
     const val ERR_CAPTURE_FAILED: String = "capture_failed"
     const val ERR_FRAME_NOT_READY: String = "frame_not_ready"
     const val ERR_LAUNCH_FAILED: String = "launch_failed"
+    const val ERR_APP_NOT_FOUND: String = "app_not_found"
+    const val ERR_LAUNCH_DENIED: String = "launch_denied"
     const val ERR_FOREGROUND_UNAVAILABLE: String = "foreground_unavailable"
     const val ERR_TARGET_CHANGED: String = "target_changed"
     const val ERR_APP_ON_OTHER_DISPLAY: String = "app_on_other_display"

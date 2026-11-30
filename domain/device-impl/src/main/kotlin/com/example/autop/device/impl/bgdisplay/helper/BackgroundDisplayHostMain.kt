@@ -6,13 +6,10 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.annotation.SuppressLint
 import android.annotation.TargetApi
 import android.app.ActivityManager
-import android.app.ActivityOptions
 import android.app.KeyguardManager
-import android.app.PendingIntent
 import android.app.UiAutomation
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -49,8 +46,10 @@ import com.example.autop.device.ScreenSnapshot
 import com.example.autop.device.WindowSnapshot
 import com.example.autop.device.WindowType
 import com.example.autop.device.core.ContentArea
+import com.example.autop.device.impl.NodeSnapshotIdentity
 import com.example.autop.device.impl.NodeSnapshotReader
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_ACTION_UNSUPPORTED
+import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_APP_NOT_FOUND
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_APP_ON_OTHER_DISPLAY
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_AUTOMATION_UNAVAILABLE
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_BAD_REQUEST
@@ -60,11 +59,13 @@ import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_FOREGROUND_UNAVAILABLE
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_FRAME_NOT_READY
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_INJECTION_FAILED
+import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_LAUNCH_DENIED
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_LAUNCH_FAILED
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_LOCKED
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_SET_TEXT_FAILED
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_STALE_NODE
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_TARGET_CHANGED
+import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_TIMEOUT
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_TREE_UNAVAILABLE
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_UID_MISMATCH
 import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.ERR_UNKNOWN_OP
@@ -112,7 +113,6 @@ import com.example.autop.device.impl.bgdisplay.helper.BackgroundDisplayWire.succ
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedReader
-import java.io.ByteArrayOutputStream
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.InputStreamReader
@@ -120,11 +120,12 @@ import java.io.PrintStream
 import java.lang.reflect.Constructor
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
-import java.nio.ByteBuffer
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 import android.graphics.Rect as AndroidRect
 
@@ -203,9 +204,12 @@ private const val FOCUS_RETRY_MS = 100L
 private const val IMAGE_READER_MAX_IMAGES = 2
 private const val CAPTURE_POLL_MS = 40L
 private const val LAUNCH_POLL_MS = 120L
+const val LAUNCH_COMMAND_TIMEOUT_MS = 5_000L
+const val LAUNCH_OUTPUT_DRAIN_TIMEOUT_MS = 1_000L
+private const val LAUNCH_OUTPUT_LIMIT_CHARS = 4_096
 private const val INPUT_SETTLE_MS = 120L
 private const val AUTOMATION_TIMEOUT_MS = 3000L
-private const val AUTOMATION_OPERATION_TIMEOUT_MS = 30_000L
+internal const val AUTOMATION_OPERATION_TIMEOUT_MS = 30_000L
 private const val HOST_CLOSE_TIMEOUT_SECONDS = 10L
 private const val SWIPE_STEP_PX = 48.0
 private const val SWIPE_MAX_STEPS = 40
@@ -241,6 +245,7 @@ private class DisplaySession(
     val maxPayloadBytes: Int,
 ) {
     val placement = BackgroundDisplayPlacement()
+    val captureBuffers = BackgroundCaptureBuffers(width, height)
 }
 
 @TargetApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -520,7 +525,8 @@ internal class BackgroundDisplayServer(
 
     @Synchronized
     private fun automation(): AutomationSession {
-        automationSession?.let { return it }
+        automationSession?.takeUnless { it.isFailed }?.let { return it }
+        automationSession?.close()
         val opened = AutomationSession(-1)
         try {
             opened.open()
@@ -577,8 +583,8 @@ internal class BackgroundDisplayServer(
         val displayContext = context.createDisplayContext(display)
         val intent =
             displayContext.packageManager.getLaunchIntentForPackage(packageName)
-                ?: hostFailure(ERR_LAUNCH_FAILED)
-        if (intent.component?.packageName != packageName) hostFailure(ERR_LAUNCH_FAILED)
+                ?: hostFailure(ERR_APP_NOT_FOUND)
+        val component = intent.component?.takeIf { it.packageName == packageName } ?: hostFailure(ERR_APP_NOT_FOUND)
         if (allRootTasks().any {
                 it.displayId != display.displayId &&
                     it.topActivity != null &&
@@ -590,33 +596,65 @@ internal class BackgroundDisplayServer(
         if (foregroundPackage(display.displayId) == packageName) return JSONObject()
         val activityManager = context.getSystemService(ActivityManager::class.java)
         if (activityManager?.isActivityStartAllowedOnDisplay(displayContext, display.displayId, intent) != true) {
-            hostFailure(ERR_LAUNCH_FAILED)
-        }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
-        val options = ActivityOptions.makeBasic().apply { setLaunchDisplayId(display.displayId) }
-        val pending =
-            PendingIntent.getActivity(
-                displayContext,
-                display.displayId,
-                intent,
-                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        try {
-            pending.send(displayContext, 0, null, null, null, null, options.toBundle())
-        } catch (error: Throwable) {
-            session.placement.invalidate()
-            hostFailure(ERR_LAUNCH_FAILED, error)
-        } finally {
-            runCatching { pending.cancel() }
+            hostFailure(ERR_LAUNCH_DENIED)
         }
         session.placement.watchPackage(packageName)
         try {
+            startWithShell(display.displayId, component.flattenToString())
+        } catch (error: HostFailure) {
+            raise(error)
+        } catch (error: Throwable) {
+            hostFailure(ERR_LAUNCH_FAILED, error)
+        }
+        try {
             awaitLaunch(request, session, packageName, timeoutMs)
+        } catch (error: HostFailure) {
+            if (error.code != ERR_TIMEOUT) session.placement.invalidate()
+            throw error
         } catch (error: Throwable) {
             session.placement.invalidate()
             throw error
         }
         return JSONObject()
+    }
+
+    private fun startWithShell(
+        displayId: Int,
+        componentName: String,
+    ) {
+        val process =
+            ProcessBuilder(backgroundLaunchCommand(displayId, componentName))
+                .redirectErrorStream(true)
+                .start()
+        val output = StringBuilder()
+        val drainer =
+            thread(name = "background-launch-output", isDaemon = true) {
+                process.inputStream.bufferedReader().use { reader ->
+                    reader.forEachLine { line ->
+                        synchronized(output) {
+                            val remaining = LAUNCH_OUTPUT_LIMIT_CHARS - output.length
+                            if (remaining > 0) output.append(line.take(remaining)).append('\n')
+                        }
+                    }
+                }
+            }
+        try {
+            if (!process.waitFor(LAUNCH_COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                Log.w("BackgroundDisplayHost", "launch command timed out")
+                process.destroyForcibly()
+                hostFailure(ERR_TIMEOUT)
+            }
+            drainer.join(LAUNCH_OUTPUT_DRAIN_TIMEOUT_MS)
+            if (process.exitValue() != 0) {
+                val outputText = synchronized(output) { output.toString() }
+                Log.w("BackgroundDisplayHost", "launch command failed: $outputText")
+                hostFailure(ERR_LAUNCH_FAILED)
+            }
+        } finally {
+            process.destroyForcibly()
+            runCatching { process.inputStream.close() }
+            drainer.interrupt()
+        }
     }
 
     private fun awaitLaunch(
@@ -631,7 +669,7 @@ internal class BackgroundDisplayServer(
             val foreground = verifyPlacement(session)
             if (foreground.virtual?.topPackage == packageName) return
             val remaining = deadline - SystemClock.uptimeMillis()
-            if (remaining <= 0L) hostFailure(ERR_TARGET_CHANGED)
+            if (remaining <= 0L) hostFailure(ERR_TIMEOUT)
             SystemClock.sleep(minOf(LAUNCH_POLL_MS, remaining))
         }
     }
@@ -783,7 +821,7 @@ internal class BackgroundDisplayServer(
         val image = acquireFrame(request, reader, deadline)
         var bitmap: Bitmap? = null
         try {
-            bitmap = bitmapOf(image, session.width, session.height)
+            bitmap = bitmapOf(image, session)
             val next =
                 BackgroundFrameReadiness.next(
                     bitmap.isMostlyBlack(),
@@ -795,7 +833,7 @@ internal class BackgroundDisplayServer(
             return JSONObject()
                 .put(
                     "jpeg",
-                    Base64.encodeToString(encodeJpeg(bitmap, session.jpegQuality), Base64.NO_WRAP),
+                    Base64.encodeToString(session.captureBuffers.encode(bitmap, session.jpegQuality), Base64.NO_WRAP),
                 ).put("width", session.width)
                 .put("height", session.height)
         } finally {
@@ -822,36 +860,13 @@ internal class BackgroundDisplayServer(
 
     private fun bitmapOf(
         image: Image,
-        width: Int,
-        height: Int,
+        session: DisplaySession,
     ): Bitmap {
-        require(image.width == width && image.height == height) { "capture dimensions changed" }
+        require(image.width == session.width && image.height == session.height) { "capture dimensions changed" }
         val plane = image.planes.singleOrNull() ?: hostFailure(ERR_CAPTURE_FAILED)
-        if (plane.pixelStride != Int.SIZE_BYTES || plane.rowStride < width * Int.SIZE_BYTES) {
-            hostFailure(ERR_CAPTURE_FAILED)
-        }
-        val pixels = ByteBuffer.allocate(width * height * Int.SIZE_BYTES)
-        val source = plane.buffer.duplicate()
-        for (row in 0 until height) {
-            val start = row * plane.rowStride
-            source.limit(start + width * Int.SIZE_BYTES)
-            source.position(start)
-            pixels.put(source)
-        }
-        pixels.flip()
-        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { bitmap ->
-            bitmap.copyPixelsFromBuffer(pixels)
-        }
+        if (plane.pixelStride != Int.SIZE_BYTES) hostFailure(ERR_CAPTURE_FAILED)
+        return session.captureBuffers.decode(plane.buffer, plane.rowStride)
     }
-
-    private fun encodeJpeg(
-        bitmap: Bitmap,
-        quality: Int,
-    ): ByteArray =
-        ByteArrayOutputStream().use { output ->
-            check(bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) { "jpeg encode" }
-            output.toByteArray()
-        }
 
     private fun tap(request: JSONObject): JSONObject {
         val x = int(request, "x")
@@ -1020,6 +1035,15 @@ internal class BackgroundDisplayServer(
         require(path.all { it < MAX_NODE_CHILDREN }) { "path" }
         val actionId = int(request, "actionId", min = 1)
         if (actionId !in DISPLAY_NODE_ACTIONS) hostFailure(ERR_ACTION_UNSUPPORTED)
+        val expectedNode =
+            request.opt("expectedNodeJson")?.let {
+                runCatching {
+                    AutopJson.default.decodeFromString(
+                        NodeSnapshot.serializer(),
+                        string(request, "expectedNodeJson", MAX_NODE_JSON_BYTES),
+                    )
+                }.getOrNull() ?: throw IllegalArgumentException("expectedNodeJson")
+            }
         val expected =
             request.opt("expectedBounds") as? JSONObject
                 ?: throw IllegalArgumentException("expectedBounds")
@@ -1039,6 +1063,9 @@ internal class BackgroundDisplayServer(
         val bounds = AndroidRect()
         node.getBoundsInScreen(bounds)
         if (bounds != AndroidRect(left, top, right, bottom)) hostFailure(ERR_STALE_NODE)
+        if (expectedNode == null || !matchesActionTarget(node, expectedNode, displayId, windowId)) {
+            hostFailure(ERR_STALE_NODE)
+        }
         if (!node.performAction(actionId, null)) hostFailure(ERR_INJECTION_FAILED)
         return JSONObject()
     }
@@ -1115,6 +1142,19 @@ internal class BackgroundDisplayServer(
             (current.flags and NodeFlags.PASSWORD) == (target.flags and NodeFlags.PASSWORD)
     }
 
+    /** 节点动作允许文案变化，但类名、viewId、包名等稳定身份必须一致。 */
+    private fun matchesActionTarget(
+        node: AccessibilityNodeInfo,
+        target: NodeSnapshot,
+        displayId: Int,
+        windowId: Int,
+    ): Boolean {
+        val current = NodeSnapshotReader.read(node, 0, null, 0)
+        return node.windowId == windowId &&
+            node.window?.displayId == displayId &&
+            NodeSnapshotIdentity.sameActionTarget(current, target)
+    }
+
     private fun foreground(request: JSONObject): JSONObject {
         val packageName = foregroundPackage(requireSession(request).display.displayId)
         return JSONObject().put("packageName", packageName.orEmpty())
@@ -1175,6 +1215,7 @@ internal class BackgroundDisplayServer(
             try {
                 session.virtualDisplay.release()
             } finally {
+                session.captureBuffers.close()
                 session.frames.close()
             }
         }
@@ -1264,6 +1305,10 @@ private class AutomationSession(
     var automation: UiAutomation? = null
         private set
 
+    @Volatile
+    var isFailed: Boolean = false
+        private set
+
     fun open() {
         val connectionType = Class.forName("android.app.IUiAutomationConnection")
         val connectionHandler =
@@ -1311,14 +1356,16 @@ private class AutomationSession(
     }
 
     fun <T> withAutomation(block: () -> T): T {
+        if (isFailed) hostFailure(ERR_AUTOMATION_UNAVAILABLE)
         val instance = automation ?: hostFailure(ERR_AUTOMATION_UNAVAILABLE)
         return runOnThread {
-            if (automation !== instance) hostFailure(ERR_AUTOMATION_UNAVAILABLE)
+            if (isFailed || automation !== instance) hostFailure(ERR_AUTOMATION_UNAVAILABLE)
             block()
         }
     }
 
     private fun <T> runOnThread(block: () -> T): T {
+        if (isFailed) hostFailure(ERR_AUTOMATION_UNAVAILABLE)
         if (Looper.myLooper() == handler.looper) return block()
         val future = CompletableFuture<T>()
         if (!handler.post {
@@ -1329,13 +1376,26 @@ private class AutomationSession(
                 }
             }
         ) {
+            isFailed = true
             hostFailure(ERR_AUTOMATION_UNAVAILABLE)
         }
         return try {
             future.get(AUTOMATION_OPERATION_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (error: java.util.concurrent.ExecutionException) {
             raise(error.cause ?: error)
+        } catch (error: TimeoutException) {
+            future.cancel(true)
+            isFailed = true
+            thread.interrupt()
+            hostFailure(ERR_AUTOMATION_UNAVAILABLE, error)
+        } catch (error: InterruptedException) {
+            future.cancel(true)
+            isFailed = true
+            Thread.currentThread().interrupt()
+            hostFailure(ERR_AUTOMATION_UNAVAILABLE, error)
         } catch (error: Throwable) {
+            future.cancel(true)
+            isFailed = true
             hostFailure(ERR_AUTOMATION_UNAVAILABLE, error)
         }
     }
@@ -1398,6 +1458,15 @@ private class AutomationSession(
     }
 
     fun close() {
+        if (isFailed) {
+            // Handler 可能仍卡在 framework 调用中，不能把 disconnect 再排到它后面。
+            // 至少立即撤销系统侧注册，避免重建 automation 时遗留旧连接。
+            thread.interrupt()
+            handler.looper.quit()
+            automation = null
+            unregister()
+            return
+        }
         runCatching {
             runOnThread {
                 automation?.let { instance ->

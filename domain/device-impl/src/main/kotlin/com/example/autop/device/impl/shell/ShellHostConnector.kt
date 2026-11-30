@@ -3,7 +3,6 @@ package com.example.autop.device.impl.shell
 import android.content.Context
 import com.example.autop.core.common.DispatcherProvider
 import com.example.autop.core.common.Logger
-import com.example.autop.core.config.DeviceBackgroundSection
 import com.example.autop.device.impl.adb.AdbClient
 import com.example.autop.device.impl.adb.AdbKey
 import com.example.autop.device.impl.adb.AdbV2Stream
@@ -48,7 +47,6 @@ public class ShellHostConnector
 
         /** 建立一个已握手的宿主。握手失败重试一次；仍失败抛 [IOException]。 */
         internal suspend fun connectBackground(
-            section: DeviceBackgroundSection,
             handshakeTimeoutMs: Long,
             ackTimeoutMs: Long,
         ): ShellHostClient =
@@ -58,7 +56,8 @@ public class ShellHostConnector
                 version = BackgroundDisplayWire.PROTOCOL_VERSION,
                 handshakeTimeoutMs = handshakeTimeoutMs,
                 ackTimeoutMs = ackTimeoutMs,
-                maxLineBytes = section.maxPayloadBytes,
+                // The transport is shared across sessions; per-session payload limits are enforced by the Host.
+                maxLineBytes = BackgroundDisplayWire.MAX_REPLY_BYTES,
             )
 
         private suspend fun connect(

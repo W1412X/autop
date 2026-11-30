@@ -17,7 +17,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -26,6 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -73,14 +76,18 @@ public class ShellPool
                     is Outcome.Err -> return acquired
                     is Outcome.Ok -> acquired.value
                 }
-            if (withTimeoutOrNull(limits.jobSlotWaitMs) { entry.jobSlots.acquire() } == null) {
-                return busy("job slots exhausted for this run")
-            }
             try {
-                return runJob(owner, entry, command, timeoutMs)
+                if (withTimeoutOrNull(limits.jobSlotWaitMs) { entry.jobSlots.acquire() } == null) {
+                    return busy("job slots exhausted for this run")
+                }
+                try {
+                    return runJob(owner, entry, command, timeoutMs)
+                } finally {
+                    entry.jobSlots.release()
+                }
             } finally {
-                entry.jobSlots.release()
-                entry.lastUsedMs = clock.nowMillis()
+                entry.activeCalls.decrementAndGet()
+                entry.lastUsedElapsedMs = clock.elapsedMillis()
             }
         }
 
@@ -88,6 +95,7 @@ public class ShellPool
             mutex.withLock {
                 released.add(owner)
                 hosts.remove(owner)?.let { dropLocked(it) }
+                stopReaperIfIdleLocked()
             }
         }
 
@@ -96,6 +104,7 @@ public class ShellPool
                 hosts.values.forEach { dropLocked(it) }
                 hosts.clear()
                 released.addAll(creating.keys)
+                stopReaperIfIdleLocked()
             }
         }
 
@@ -105,15 +114,19 @@ public class ShellPool
             command: String,
             timeoutMs: Long,
         ): Outcome<ShellExecResult> {
-            val started = clock.nowMillis()
+            val started = clock.elapsedMillis()
             var jobId: String? = null
             try {
-                val startReply = entry.client.request(ShellHostRequests.start(command, timeoutMs), limits.rpcTimeoutMs)
+                val startReply =
+                    withContext(NonCancellable) {
+                        entry.client.request(ShellHostRequests.start(command, timeoutMs), limits.rpcTimeoutMs)
+                    }
                 if (startReply.optBoolean("ok").not()) {
                     return startFailure(startReply.optString("error"))
                 }
                 val id = startReply.getString("jobId")
                 jobId = id
+                currentCoroutineContext().ensureActive()
                 var reply = entry.client.request(ShellHostRequests.wait(id, limits.waitChunkMs), waitRpcTimeout())
                 while (reply.optString("state") == ShellHostWire.STATE_RUNNING) {
                     reply = entry.client.request(ShellHostRequests.wait(id, limits.waitChunkMs), waitRpcTimeout())
@@ -125,7 +138,7 @@ public class ShellPool
             } catch (e: IOException) {
                 logger.w(TAG, "shell_host_transport_failed", "runCommand" to true, error = e)
                 dropHost(owner, entry)
-                return Outcome.Ok(transportFailed(clock.nowMillis() - started))
+                return Outcome.Ok(transportFailed(clock.elapsedMillis() - started))
             }
         }
 
@@ -137,7 +150,24 @@ public class ShellPool
         ) {
             if (jobId == null) return
             withContext(NonCancellable) {
-                runCatching { entry.client.request(ShellHostRequests.cancel(jobId), limits.rpcTimeoutMs) }
+                val deadline = clock.elapsedMillis() + limits.rpcTimeoutMs + limits.waitChunkMs
+                runCatching {
+                    val cancelled = entry.client.request(ShellHostRequests.cancel(jobId), limits.rpcTimeoutMs)
+                    if (cancelled.optBoolean("ok")) {
+                        var reply =
+                            entry.client.request(ShellHostRequests.wait(jobId, limits.waitChunkMs), waitRpcTimeout())
+                        while (
+                            reply.optString("state") == ShellHostWire.STATE_RUNNING &&
+                            clock.elapsedMillis() < deadline
+                        ) {
+                            reply =
+                                entry.client.request(
+                                    ShellHostRequests.wait(jobId, limits.waitChunkMs),
+                                    waitRpcTimeout(),
+                                )
+                        }
+                    }
+                }
             }
         }
 
@@ -184,7 +214,9 @@ public class ShellPool
         private suspend fun acquireHost(owner: RunId): Outcome<HostEntry> {
             val pending =
                 mutex.withLock {
-                    hosts[owner]?.takeIf { it.client.isAlive }?.let { return Outcome.Ok(it) }
+                    hosts[owner]?.takeIf { it.client.isAlive }?.let {
+                        return@withLock CompletableDeferred(Outcome.Ok(it))
+                    }
                     hosts.remove(owner)?.let { dropLocked(it) }
                     creating[owner]?.takeIf { owner in released }?.let {
                         it.complete(Outcome.Err(AppError(ShellExecErrorCodes.UNAVAILABLE, "run released")))
@@ -196,7 +228,18 @@ public class ShellPool
                         scope.launch { create(owner, deferred) }
                     }
                 }
-            return pending.await()
+            val acquired = pending.await()
+            if (acquired !is Outcome.Ok) return acquired
+            val entry = acquired.value
+            return mutex.withLock {
+                if (hosts[owner] !== entry || !entry.client.isAlive) {
+                    Outcome.Err(AppError(ShellExecErrorCodes.UNAVAILABLE, "shell host retired before use"))
+                } else {
+                    // 与回收器共用 mutex：取得宿主和登记活跃调用之间不能插入 idle 回收。
+                    entry.activeCalls.incrementAndGet()
+                    acquired
+                }
+            }
         }
 
         private suspend fun create(
@@ -215,7 +258,7 @@ public class ShellPool
                 }
                 (outcome as? Outcome.Ok)?.let { hosts[owner] = it.value }
             }
-            ensureReaper()
+            if (outcome is Outcome.Ok) ensureReaper()
             result.complete(outcome)
         }
 
@@ -228,7 +271,7 @@ public class ShellPool
             }
             return try {
                 val client = connector.connect(limits)
-                Outcome.Ok(HostEntry(owner, client, Semaphore(limits.maxJobsPerRun), clock.nowMillis()))
+                Outcome.Ok(HostEntry(owner, client, Semaphore(limits.maxJobsPerRun), clock.elapsedMillis()))
             } catch (e: IOException) {
                 hostPermits.release()
                 logger.w(TAG, "shell_host_unavailable", error = e)
@@ -247,6 +290,7 @@ public class ShellPool
                 if (hosts[owner] === entry) {
                     hosts.remove(owner)
                     dropLocked(entry)
+                    stopReaperIfIdleLocked()
                 }
             }
         }
@@ -254,11 +298,14 @@ public class ShellPool
         private suspend fun closeIdleHosts() {
             mutex.withLock {
                 hosts.values
-                    .filter { it.jobSlots.availablePermits == limits.maxJobsPerRun }
+                    .filter {
+                        it.activeCalls.get() == 0 && it.jobSlots.availablePermits == limits.maxJobsPerRun
+                    }
                     .forEach { entry ->
                         hosts.remove(entry.owner)
                         dropLocked(entry)
                     }
+                stopReaperIfIdleLocked()
             }
         }
 
@@ -270,7 +317,7 @@ public class ShellPool
 
         private suspend fun ensureReaper() {
             mutex.withLock {
-                if (reaper == null) {
+                if (reaper == null && hosts.isNotEmpty()) {
                     reaper =
                         scope.launch {
                             while (true) {
@@ -284,14 +331,24 @@ public class ShellPool
 
         private suspend fun reapIdle() {
             mutex.withLock {
-                val now = clock.nowMillis()
+                val now = clock.elapsedMillis()
                 hosts.values
-                    .filter { it.jobSlots.availablePermits == limits.maxJobsPerRun }
-                    .filter { now - it.lastUsedMs >= limits.hostIdleCloseMs }
+                    .filter {
+                        it.activeCalls.get() == 0 && it.jobSlots.availablePermits == limits.maxJobsPerRun
+                    }
+                    .filter { now - it.lastUsedElapsedMs >= limits.hostIdleCloseMs }
                     .forEach { entry ->
                         hosts.remove(entry.owner)
                         dropLocked(entry)
                     }
+                if (hosts.isEmpty()) stopReaperIfIdleLocked()
+            }
+        }
+
+        private fun stopReaperIfIdleLocked() {
+            if (hosts.isEmpty()) {
+                reaper?.cancel()
+                reaper = null
             }
         }
 
@@ -317,6 +374,7 @@ public class ShellPool
             val owner: RunId,
             val client: ShellHostClient,
             val jobSlots: Semaphore,
-            @Volatile var lastUsedMs: Long,
+            @Volatile var lastUsedElapsedMs: Long,
+            val activeCalls: AtomicInteger = AtomicInteger(),
         )
     }

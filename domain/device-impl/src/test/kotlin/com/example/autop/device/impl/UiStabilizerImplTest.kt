@@ -76,7 +76,7 @@ class UiStabilizerImplTest {
         }
 
     @Test
-    fun `fingerprint still changing returns maxWaitMs`() =
+    fun `fingerprint still changing returns elapsed max wait plus final poll`() =
         runTest {
             val bus = A11yEventBus(FakeConfigProvider())
             val stabilizer = UiStabilizerImpl(bus, FakeConfigProvider(), SchedulerClock(testScheduler))
@@ -91,7 +91,27 @@ class UiStabilizerImplTest {
                 stabilizer.awaitStable(quietMs = QUIET_MS, maxWaitMs = MAX_WAIT_MS, firstEventTimeoutMs = FIRST_MS) {
                     "fp-${n++}"
                 }
-            assertThat(waited.waitedMs).isEqualTo(MAX_WAIT_MS)
+            assertThat(waited.waitedMs).isEqualTo(MAX_WAIT_MS + POLL_MS)
+            assertThat(waited.settled).isFalse()
+        }
+
+    @Test
+    fun `first event timeout is capped by max wait`() =
+        runTest {
+            val bus = A11yEventBus(FakeConfigProvider())
+            val stabilizer = UiStabilizerImpl(bus, FakeConfigProvider(), SchedulerClock(testScheduler))
+            var samples = 0
+
+            val waited =
+                stabilizer.awaitStable(quietMs = QUIET_MS, maxWaitMs = 200, firstEventTimeoutMs = FIRST_MS) {
+                    samples++
+                    "fp"
+                }
+
+            assertThat(waited.waitedMs).isEqualTo(NO_WAIT)
+            assertThat(waited.settled).isTrue()
+            assertThat(testScheduler.currentTime).isEqualTo(200)
+            assertThat(samples).isEqualTo(0)
         }
 
     private fun event(): A11yEventLite =

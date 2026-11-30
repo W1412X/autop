@@ -10,8 +10,6 @@ import com.example.autop.core.common.Outcome
 import com.example.autop.core.common.flatMap
 import com.example.autop.core.common.map
 import com.example.autop.core.common.runCatchingCancellable
-import com.example.autop.core.config.ConfigProvider
-import com.example.autop.core.config.DeviceConfig
 import com.example.autop.device.AppInfo
 import com.example.autop.device.AppLauncher
 import com.example.autop.device.DeviceErrorCodes
@@ -31,6 +29,7 @@ import com.example.autop.device.StableWait
 import com.example.autop.device.UiStabilizer
 import com.example.autop.device.currentDisplayTarget
 import com.example.autop.device.impl.AppLauncherImpl
+import com.example.autop.device.impl.ContentAreaProvider
 import com.example.autop.device.impl.GestureControllerImpl
 import com.example.autop.device.impl.ScreenReaderImpl
 import com.example.autop.device.impl.UiStabilizerImpl
@@ -50,13 +49,26 @@ public class RoutedScreenReader
     constructor(
         private val main: ScreenReaderImpl,
         private val manager: BackgroundDisplayManagerImpl,
+        private val contentAreas: ContentAreaProvider,
     ) : ScreenReader {
-        override suspend fun snapshot(): Outcome<ScreenSnapshot> =
-            route({ it.snapshot() }) { session ->
+        override suspend fun snapshot(): Outcome<ScreenSnapshot> {
+            val target = currentDisplayTarget()
+            return route({ it.snapshot() }) { session ->
                 session.request(JSONObject().put("op", BackgroundDisplayWire.OP_SNAPSHOT)).flatMap { reply ->
-                    decode(reply.getJSONObject("snapshot"))
+                    when (val decoded = decode<ScreenSnapshot>(reply.getJSONObject("snapshot"))) {
+                        is Outcome.Err -> decoded
+                        is Outcome.Ok ->
+                            decoded.map { snapshot ->
+                                // 后台采集不经过真实屏 SnapshotCapturer，在这里同步该显示的坐标缓存，
+                                // 供随后独立调用的 screenshot 工具使用同一内容区。
+                                val owner = target as? DisplayTarget.Background ?: DisplayTarget.Main
+                                snapshot.contentArea?.let { contentAreas.update(it, owner) }
+                                snapshot
+                            }
+                    }
                 }
             }
+        }
 
         override suspend fun screenshot(): Outcome<Screenshot> =
             route({ it.screenshot() }) { session ->
@@ -95,6 +107,8 @@ public class RoutedScreenReader
             val target = currentDisplayTarget() as? DisplayTarget.Background ?: return this
             return manager.session(target).flatMap { session ->
                 session.request(JSONObject().put("op", BackgroundDisplayWire.OP_FOREGROUND)).map { reply ->
+                    val area = Rect(0, 0, target.width, target.height)
+                    contentAreas.update(area, target)
                     ScreenSnapshot(
                         capturedAt = System.currentTimeMillis(),
                         windows = emptyList(),
@@ -104,7 +118,7 @@ public class RoutedScreenReader
                         screenHeight = target.height,
                         rotation = 0,
                         keyguardLocked = false,
-                        contentArea = Rect(0, 0, target.width, target.height),
+                        contentArea = area,
                         truncated = false,
                     )
                 }
@@ -153,6 +167,7 @@ public class RoutedGestureController
             path: List<Int>,
             expectedBounds: Rect,
             actionId: Int,
+            expectedNode: NodeSnapshot?,
         ): Outcome<NodeActionOutcome> =
             when (val display = currentDisplayTarget()) {
                 is DisplayTarget.Background ->
@@ -165,7 +180,8 @@ public class RoutedGestureController
                                         .put("windowId", windowId)
                                         .put("path", org.json.JSONArray(path))
                                         .put("expectedBounds", rectJson(expectedBounds))
-                                        .put("actionId", actionId),
+                                        .put("actionId", actionId)
+                                        .apply { expectedNode?.let { put("expectedNodeJson", nodeJson(it)) } },
                                 )
                         ) {
                             is Outcome.Ok -> Outcome.Ok(NodeActionOutcome.DONE)
@@ -177,7 +193,7 @@ public class RoutedGestureController
                                 }
                         }
                     }
-                else -> main.performAtPath(windowId, path, expectedBounds, actionId)
+                else -> main.performAtPath(windowId, path, expectedBounds, actionId, expectedNode)
             }
 
         override suspend fun tap(
@@ -335,7 +351,6 @@ public class RoutedAppLauncher
     constructor(
         private val main: AppLauncherImpl,
         private val manager: BackgroundDisplayManagerImpl,
-        private val configProvider: ConfigProvider,
     ) : AppLauncher {
         override suspend fun listApps(query: String?): List<AppInfo> = main.listApps(query)
 
@@ -354,7 +369,7 @@ public class RoutedAppLauncher
                                         .put("packageName", packageName)
                                         .put(
                                             "timeoutMs",
-                                            configProvider.current()[DeviceConfig.BACKGROUND].launchTimeoutMs,
+                                            found.value.launchTimeoutMs,
                                         ),
                                 ).errorOrNull()
                     }
@@ -395,26 +410,26 @@ public class BackgroundUiStabilizer
             firstEventTimeoutMs: Long,
             sampleFingerprint: suspend () -> String?,
         ): StableWait {
-            val started = clock.nowMillis()
+            val started = clock.elapsedMillis()
             var baseline = sampleFingerprint()
             var changed = false
             var changedAt = started
-            val eventDeadline = started + firstEventTimeoutMs
-            while (clock.nowMillis() < eventDeadline) {
-                delay(minOf(STABILIZER_POLL_MS, maxOf(1L, eventDeadline - clock.nowMillis())))
+            val eventDeadline = started + minOf(firstEventTimeoutMs, maxWaitMs)
+            while (clock.elapsedMillis() < eventDeadline) {
+                delay(minOf(STABILIZER_POLL_MS, maxOf(1L, eventDeadline - clock.elapsedMillis())))
                 val next = sampleFingerprint()
                 if (next != baseline) {
                     baseline = next
                     changed = true
-                    changedAt = clock.nowMillis()
+                    changedAt = clock.elapsedMillis()
                     break
                 }
             }
-            if (!changed) return StableWait(clock.nowMillis() - started, true)
+            if (!changed) return StableWait(clock.elapsedMillis() - started, true)
             val deadline = started + maxWaitMs
-            while (clock.nowMillis() < deadline) {
-                delay(minOf(STABILIZER_POLL_MS, maxOf(1L, deadline - clock.nowMillis())))
-                val now = clock.nowMillis()
+            while (clock.elapsedMillis() < deadline) {
+                delay(minOf(STABILIZER_POLL_MS, maxOf(1L, deadline - clock.elapsedMillis())))
+                val now = clock.elapsedMillis()
                 val next = sampleFingerprint()
                 if (next == baseline) {
                     if (now - changedAt >= quietMs) return StableWait(now - started, true)
@@ -423,7 +438,7 @@ public class BackgroundUiStabilizer
                     changedAt = now
                 }
             }
-            return StableWait(clock.nowMillis() - started, false)
+            return StableWait(clock.elapsedMillis() - started, false)
         }
     }
 

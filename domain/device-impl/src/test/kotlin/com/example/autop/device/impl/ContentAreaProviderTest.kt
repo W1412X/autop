@@ -32,7 +32,7 @@ class ContentAreaProviderTest {
         }
 
     @Test
-    fun `background uses its own snapshot area`() =
+    fun `background follows decoration setting and caches its own snapshot area`() =
         runTest {
             val areas = ContentAreaProvider(config(hideSystemDecoration = false))
             areas.update(CONTENT)
@@ -40,7 +40,63 @@ class ContentAreaProviderTest {
 
             val area = withContext(target) { areas.forSnapshot(snapshot(FULL)) }
 
+            assertThat(area).isNull()
+            areas.update(CONTENT, target)
+            assertThat(withContext(target) { areas.base() }).isNull()
+        }
+
+    @Test
+    fun `background content area is isolated from main and other displays`() =
+        runTest {
+            val areas = ContentAreaProvider(config(hideSystemDecoration = true))
+            val first = DisplayTarget.Background(RunId("first"), 7, 1080, 1920, 320)
+            val second = DisplayTarget.Background(RunId("second"), 8, 720, 1600, 320)
+            areas.update(CONTENT)
+            areas.update(FULL, first)
+
+            assertThat(areas.base()).isEqualTo(CONTENT)
+            assertThat(withContext(first) { areas.base() }).isEqualTo(FULL)
+            assertThat(areas.base(second)).isNull()
+            areas.clear(first.owner)
+            assertThat(areas.base(first)).isNull()
+        }
+
+    @Test
+    fun `background uses current snapshot area instead of stale cache`() =
+        runTest {
+            val areas = ContentAreaProvider(config(hideSystemDecoration = true))
+            val target = DisplayTarget.Background(RunId("background-run"), 7, 1080, 1920, 320)
+            areas.update(CONTENT, target)
+
+            val area = withContext(target) { areas.forSnapshot(snapshot(FULL)) }
+
             assertThat(area).isEqualTo(FULL)
+            assertThat(areas.base(target)).isEqualTo(FULL)
+        }
+
+    @Test
+    fun `background degraded snapshot clears stale content area`() =
+        runTest {
+            val areas = ContentAreaProvider(config(hideSystemDecoration = true))
+            val target = DisplayTarget.Background(RunId("background-run"), 7, 1080, 1920, 320)
+            areas.update(CONTENT, target)
+
+            val area = withContext(target) { areas.forSnapshot(snapshot(null)) }
+
+            assertThat(area).isNull()
+            assertThat(areas.base(target)).isNull()
+        }
+
+    @Test
+    fun `background out of bounds content area is discarded`() =
+        runTest {
+            val areas = ContentAreaProvider(config(hideSystemDecoration = true))
+            val target = DisplayTarget.Background(RunId("background-run"), 7, 1080, 1920, 320)
+
+            val area = withContext(target) { areas.forSnapshot(snapshot(Rect(0, 100, 2000, 1820))) }
+
+            assertThat(area).isNull()
+            assertThat(areas.base(target)).isNull()
         }
 
     private fun config(hideSystemDecoration: Boolean): FakeConfigProvider =
@@ -58,7 +114,7 @@ class ContentAreaProviderTest {
             },
         )
 
-    private fun snapshot(area: Rect): ScreenSnapshot =
+    private fun snapshot(area: Rect?): ScreenSnapshot =
         ScreenSnapshot(
             capturedAt = 0L,
             windows = emptyList(),

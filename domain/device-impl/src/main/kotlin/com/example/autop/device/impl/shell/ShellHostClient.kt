@@ -98,6 +98,9 @@ internal class ShellHostClient(
         } catch (e: TimeoutCancellationException) {
             retire(ShellHostTransportException("shell host rpc timed out", e))
             throw ShellHostTransportException("shell host rpc timed out", e)
+        } catch (e: IOException) {
+            retire(e)
+            throw e
         } finally {
             pending.remove(id)
         }
@@ -122,14 +125,14 @@ internal class ShellHostClient(
         when (id) {
             AdbV2Frames.ID_STDOUT -> onStdout(payload)
             AdbV2Frames.ID_STDERR -> logger.d(TAG, "shell_host_stderr", "bytes" to payload.size)
-            AdbV2Frames.ID_EXIT -> failAll(ShellHostTransportException("shell host exited"))
+            AdbV2Frames.ID_EXIT -> retire(ShellHostTransportException("shell host exited"))
             else -> Unit
         }
     }
 
     /** 读线程回调：流结束。 */
     fun onClosed(failure: Throwable?) {
-        failAll(ShellHostTransportException("adb shell stream closed", failure))
+        retire(ShellHostTransportException("adb shell stream closed", failure))
     }
 
     private fun write(line: ByteArray) {
@@ -153,7 +156,7 @@ internal class ShellHostClient(
                 if (line.isNotBlank() && !handleLine(line)) return
             } else {
                 if (lineBuffer.size() >= maxLineBytes) {
-                    failAll(ShellHostTransportException("shell host reply exceeds line limit"))
+                    retire(ShellHostTransportException("shell host reply exceeds line limit"))
                     return
                 }
                 lineBuffer.write(b.toInt())
@@ -167,7 +170,7 @@ internal class ShellHostClient(
             try {
                 JSONObject(line)
             } catch (e: JSONException) {
-                failAll(ShellHostTransportException("shell host sent malformed reply", e))
+                retire(ShellHostTransportException("shell host sent malformed reply", e))
                 return false
             }
         if (json.has(ShellHostWire.KEY_READY)) {

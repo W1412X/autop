@@ -15,16 +15,16 @@ public class SecureWindowCache
     constructor(
         private val clock: Clock,
     ) {
-        private var lastSecureAt: Long = 0
+        private var lastSecureElapsedMs: Long? = null
 
         /** 截图返回安全窗口错误时标记。 */
         public fun markSecure() {
-            lastSecureAt = clock.nowMillis()
+            lastSecureElapsedMs = clock.elapsedMillis()
         }
 
         /** 缓存 [cacheMs] 内视为当前处于安全窗口。 */
         public fun isSecure(cacheMs: Long): Boolean {
-            val last = lastSecureAt
-            return last > 0 && clock.nowMillis() - last <= cacheMs
+            val last = lastSecureElapsedMs ?: return false
+            return clock.elapsedMillis() - last <= cacheMs
         }
     }

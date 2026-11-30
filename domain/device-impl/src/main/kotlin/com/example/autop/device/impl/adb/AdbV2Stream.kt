@@ -71,9 +71,8 @@ internal class AdbV2Stream private constructor(
     /** 关闭流并断开连接。幂等；读线程随之结束。 */
     fun close() {
         if (!closeRequested.compareAndSet(false, true)) return
-        runCatching {
-            synchronized(writeLock) { client.write(AdbMessage(A_CLSE, localId, remoteId, null as ByteArray?)) }
-        }
+        // 不能先抢 writeLock 再发 CLOSE：写线程可能阻塞在 socket write 上持锁不放。
+        // 直接关闭底层 socket，唤醒阻塞读写；连接断开已向远端表明流结束。
         runCatching { client.close() }
     }
 

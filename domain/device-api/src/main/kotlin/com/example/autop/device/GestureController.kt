@@ -17,13 +17,15 @@ public interface GestureController {
 
     /**
      * 对快照里选中的节点执行无障碍动作：按 [windowId] 与根到节点的子序号路径 [path] 在实时树里定位，
-     * 只做 bounds 过期校验（[expectedBounds] 必须与实时节点一致），不做别的匹配。不走输入管道。
+     * 校验 bounds 与节点语义身份（类名、viewId、包名等），避免同位置控件复用后误操作。
+     * 不走输入管道。
      */
     public suspend fun performAtPath(
         windowId: Int,
         path: List<Int>,
         expectedBounds: Rect,
         actionId: Int,
+        expectedNode: NodeSnapshot? = null,
     ): Outcome<NodeActionOutcome>
 
     /** 点击（或长按）坐标点；落点抖动由工具计算后传入（§5.2）。 */

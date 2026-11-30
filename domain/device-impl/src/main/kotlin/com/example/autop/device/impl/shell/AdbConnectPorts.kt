@@ -45,17 +45,23 @@ public class AdbConnectPorts
         /** 经 mDNS 发现连接端口，超过配置的 `device.shell.discoverTimeoutMs` 返回 null。 */
         suspend fun discover(): Int? {
             val timeoutMs = configProvider.current()[DeviceConfig.SHELL].discoverTimeoutMs
-            return withTimeoutOrNull(timeoutMs) {
-                suspendCancellableCoroutine { continuation ->
-                    val mdns =
-                        AdbMdns(context, AdbMdns.TLS_CONNECT) { port ->
-                            if (continuation.isActive) {
-                                continuation.resume(if (port > 0) port else null)
+            var mdns: AdbMdns? = null
+            return try {
+                withTimeoutOrNull(timeoutMs) {
+                    suspendCancellableCoroutine { continuation ->
+                        val discovery =
+                            AdbMdns(context, AdbMdns.TLS_CONNECT) { port ->
+                                if (continuation.isActive) {
+                                    continuation.resume(if (port > 0) port else null)
+                                }
                             }
-                        }
-                    mdns.start()
-                    continuation.invokeOnCancellation { mdns.stop() }
+                        mdns = discovery
+                        runCatching { discovery.start() }.onFailure { continuation.resume(null) }
+                        continuation.invokeOnCancellation { discovery.stop() }
+                    }
                 }
+            } finally {
+                mdns?.stop()
             }
         }
     }

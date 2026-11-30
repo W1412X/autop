@@ -47,7 +47,7 @@ public class ScreenshotTaker
         private val secureCache: SecureWindowCache,
         private val clock: Clock,
     ) {
-        private var lastShotAt: Long = 0
+        private var lastShotElapsedMs: Long? = null
 
         /** 截取原图（未缩放）；含 `device.screenshot.minIntervalMs` 节流。 */
         public suspend fun take(): Outcome<Screenshot> {
@@ -69,7 +69,7 @@ public class ScreenshotTaker
         }
 
         private suspend fun throttle(minIntervalMs: Long) {
-            val wait = lastShotAt + minIntervalMs - clock.nowMillis()
+            val wait = lastShotElapsedMs?.let { it + minIntervalMs - clock.elapsedMillis() } ?: 0L
             if (wait > 0) delay(wait)
         }
 
@@ -96,20 +96,21 @@ public class ScreenshotTaker
             bitmap: Bitmap?,
             jpegQuality: Int,
         ): Outcome<Screenshot> {
-            lastShotAt = clock.nowMillis()
-            val jpeg = bitmap?.let { jpegOf(it, jpegQuality) }
-            return if (bitmap == null || jpeg == null) {
-                failure(ERROR_UNKNOWN)
-            } else {
-                Outcome.Ok(
-                    Screenshot(
-                        width = bitmap.width,
-                        height = bitmap.height,
-                        jpegBytes = jpeg,
-                        handle = bitmap,
-                    ),
-                )
+            lastShotElapsedMs = clock.elapsedMillis()
+            if (bitmap == null) return failure(ERROR_UNKNOWN)
+            val jpeg = jpegOf(bitmap, jpegQuality)
+            if (jpeg == null) {
+                bitmap.recycle()
+                return failure(ERROR_UNKNOWN)
             }
+            return Outcome.Ok(
+                Screenshot(
+                    width = bitmap.width,
+                    height = bitmap.height,
+                    jpegBytes = jpeg,
+                    handle = bitmap,
+                ),
+            )
         }
 
         /** 原图 JPEG 编码（N178：attachScreen 读 jpegBytes 存图，此前恒缺导致 no_jpeg）。 */
@@ -119,8 +120,7 @@ public class ScreenshotTaker
         ): ByteArray? =
             runCatching {
                 val out = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
-                out.toByteArray()
+                if (bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) out.toByteArray() else null
             }.getOrNull()
 
         private fun failure(errorCode: Int): Outcome<Screenshot> {
@@ -156,7 +156,10 @@ public class ScreenshotTaker
                     DIRECT_EXECUTOR,
                     object : AccessibilityService.TakeScreenshotCallback {
                         override fun onSuccess(result: AccessibilityService.ScreenshotResult) {
-                            cont.resume(ShotOutcome.Success(bitmapOf(result)))
+                            val shot = ShotOutcome.Success(bitmapOf(result))
+                            cont.resume(shot) {
+                                if (shot is ShotOutcome.Success) shot.bitmap?.recycle()
+                            }
                         }
 
                         override fun onFailure(errorCode: Int) {
@@ -168,9 +171,17 @@ public class ScreenshotTaker
 
         private fun bitmapOf(result: AccessibilityService.ScreenshotResult): Bitmap? {
             val buffer: HardwareBuffer = result.hardwareBuffer ?: return null
-            val wrapped = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
-            buffer.close()
-            return wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+            val wrapped =
+                try {
+                    Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                } finally {
+                    buffer.close()
+                }
+            return try {
+                wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+            } finally {
+                wrapped?.recycle()
+            }
         }
 
         private companion object {

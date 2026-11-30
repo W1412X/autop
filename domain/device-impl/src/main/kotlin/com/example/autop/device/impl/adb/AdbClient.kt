@@ -21,6 +21,7 @@ import com.example.autop.device.impl.adb.AdbProtocol.A_WRTE
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -47,7 +48,9 @@ class AdbClient(
     private val outputStream get() = if (useTls) tlsOutputStream else plainOutputStream
 
     fun connect() {
-        socket = Socket(host, port)
+        socket = Socket()
+        socket.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        socket.soTimeout = IO_TIMEOUT_MS
         socket.tcpNoDelay = true
         plainInputStream = DataInputStream(socket.getInputStream())
         plainOutputStream = DataOutputStream(socket.getOutputStream())
@@ -63,6 +66,7 @@ class AdbClient(
 
             val sslContext = key.sslContext
             tlsSocket = sslContext.socketFactory.createSocket(socket, host, port, true) as SSLSocket
+            tlsSocket.soTimeout = IO_TIMEOUT_MS
             tlsSocket.startHandshake()
             Log.d(TAG, "Handshake succeeded.")
 
@@ -166,14 +170,20 @@ class AdbClient(
     }
 
     override fun close() {
+        // socket 先关闭，确保阻塞中的 read/write 能被唤醒；TLS 流 close 还可能等待写锁。
+        runCatching { socket.close() }
         runCatching { plainInputStream.close() }
         runCatching { plainOutputStream.close() }
-        runCatching { socket.close() }
 
         if (useTls) {
             runCatching { tlsInputStream.close() }
             runCatching { tlsOutputStream.close() }
             runCatching { tlsSocket.close() }
         }
+    }
+
+    private companion object {
+        const val CONNECT_TIMEOUT_MS = 10_000
+        const val IO_TIMEOUT_MS = 10_000
     }
 }

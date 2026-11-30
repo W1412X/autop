@@ -58,6 +58,23 @@ class BackgroundUiStabilizerTest {
             assertThat(waited.waitedMs).isEqualTo(3000)
         }
 
+    @Test
+    fun `first event timeout is capped by max wait`() =
+        runTest {
+            val stabilizer = BackgroundUiStabilizer(SchedulerClock(testScheduler))
+            var samples = 0
+
+            val waited =
+                stabilizer.awaitStable(quietMs = 300, maxWaitMs = 300, firstEventTimeoutMs = 800) {
+                    samples++
+                    "same"
+                }
+
+            assertThat(waited.settled).isTrue()
+            assertThat(waited.waitedMs).isEqualTo(300)
+            assertThat(samples).isEqualTo(7)
+        }
+
     private class SchedulerClock(
         private val scheduler: TestCoroutineScheduler,
     ) : Clock {

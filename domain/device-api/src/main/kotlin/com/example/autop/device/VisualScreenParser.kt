@@ -15,6 +15,8 @@ public data class VisualFrame(
     val capturedAt: Long,
     /** 内容区（像素，N204）：装饰区检测框/OCR 行过滤基准；null=不过滤。 */
     val contentArea: Rect? = null,
+    /** 可复用的已解码图像；仅 borrow 给本次解析，调用方负责回收。 */
+    val imageHandle: Any? = null,
 )
 
 /** 合成结果：伪节点列表＋根节点 idx（窗口元信息由采集侧组装）。 */
