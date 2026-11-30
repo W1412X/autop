@@ -1,5 +1,6 @@
 package com.example.autop.feature.settings.me.shell
 
+import com.example.autop.core.common.AppError
 import com.example.autop.core.common.Outcome
 import com.example.autop.core.common.RunId
 import com.example.autop.core.config.ConfigEditor
@@ -190,7 +191,7 @@ class ShellChannelViewModelTest {
     @Test
     fun `failed shell exec write reports notice`() =
         runTest(dispatcher) {
-            editor.result = Outcome.Err(com.example.autop.core.common.AppError("config.invalid", "invalid"))
+            editor.result = Outcome.Err(AppError("config.invalid", "invalid"))
             val viewModel = createViewModel()
 
             viewModel.onAction(ShellChannelAction.SetShellExec(true))

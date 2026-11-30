@@ -128,7 +128,11 @@ class ReplayRunnerTest {
             val target = step("tool.a", keys = listOf("k"))
             val wrong = step("tool.x", keys = listOf("z")).pre
             var samples = 0
-            val probe = probeOf { samples++; wrong }
+            val probe =
+                probeOf {
+                    samples++
+                    wrong
+                }
             val clock =
                 object : Clock {
                     override fun nowMillis(): Long = testScheduler.currentTime + DAY_MS

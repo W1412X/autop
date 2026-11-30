@@ -300,8 +300,7 @@ public class ShellPool
                 hosts.values
                     .filter {
                         it.activeCalls.get() == 0 && it.jobSlots.availablePermits == limits.maxJobsPerRun
-                    }
-                    .forEach { entry ->
+                    }.forEach { entry ->
                         hosts.remove(entry.owner)
                         dropLocked(entry)
                     }
@@ -335,8 +334,7 @@ public class ShellPool
                 hosts.values
                     .filter {
                         it.activeCalls.get() == 0 && it.jobSlots.availablePermits == limits.maxJobsPerRun
-                    }
-                    .filter { now - it.lastUsedElapsedMs >= limits.hostIdleCloseMs }
+                    }.filter { now - it.lastUsedElapsedMs >= limits.hostIdleCloseMs }
                     .forEach { entry ->
                         hosts.remove(entry.owner)
                         dropLocked(entry)

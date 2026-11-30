@@ -32,7 +32,7 @@ class TurnSamplerTest {
                     .say("好")
             val fixture = fixture(this, provider)
 
-            val sampled = fixture.sample(provider)
+            val sampled = fixture.sample()
 
             assertThat(sampled).isInstanceOf(Sampled.Ok::class.java)
             assertThat(provider.requests).hasSize(2)
@@ -51,7 +51,7 @@ class TurnSamplerTest {
                     .fail(AppError(code = LlmErrorCodes.CONTEXT_EXCEEDED, message = "too long"))
             val fixture = fixture(this, provider)
 
-            val sampled = fixture.sample(provider)
+            val sampled = fixture.sample()
 
             // 每次 streamWithRetry 只尝试一次：一次压缩重试，不做采样器内部重试。
             assertThat(sampled).isInstanceOf(Sampled.Failed::class.java)
@@ -67,7 +67,7 @@ class TurnSamplerTest {
                 }
             val fixture = fixture(this, provider)
 
-            val sampled = fixture.sample(provider)
+            val sampled = fixture.sample()
 
             assertThat(sampled).isInstanceOf(Sampled.Failed::class.java)
             assertThat(provider.requests).hasSize(3)
@@ -82,7 +82,7 @@ class TurnSamplerTest {
             var renderCalls = 0
 
             val sampled =
-                fixture.sample(provider, initial) {
+                fixture.sample(initial) {
                     renderCalls += 1
                     listOf(Msg(Role.USER, listOf(Block.Text("最新视图"))))
                 }
@@ -105,7 +105,6 @@ class TurnSamplerTest {
 
             val sampled =
                 fixture.sample(
-                    provider,
                     listOf(Msg(Role.USER, listOf(Block.Text("初始视图")))),
                 ) {
                     renderCalls += 1
@@ -114,11 +113,29 @@ class TurnSamplerTest {
 
             assertThat(sampled).isInstanceOf(Sampled.Ok::class.java)
             assertThat(provider.requests).hasSize(3)
-            assertThat(provider.requests[0].messages.single().blocks).containsExactly(Block.Text("初始视图"))
-            assertThat(provider.requests[1].messages.single().blocks).containsExactly(Block.Text("最新视图 1"))
-            assertThat(provider.requests[2].messages.single().blocks).containsExactly(Block.Text("最新视图 2"))
+            assertThat(
+                provider.requests[0]
+                    .messages
+                    .single()
+                    .blocks,
+            ).containsExactly(Block.Text("初始视图"))
+            assertThat(
+                provider.requests[1]
+                    .messages
+                    .single()
+                    .blocks,
+            ).containsExactly(Block.Text("最新视图 1"))
+            assertThat(
+                provider.requests[2]
+                    .messages
+                    .single()
+                    .blocks,
+            ).containsExactly(Block.Text("最新视图 2"))
             assertThat(renderCalls).isEqualTo(2)
-            assertThat(fixture.controller.events.replayCache.filterIsInstance<AgentEvent.SampleRetrying>()).hasSize(1)
+            assertThat(
+                fixture.controller.events.replayCache
+                    .filterIsInstance<AgentEvent.SampleRetrying>(),
+            ).hasSize(1)
         }
 
     private suspend fun fixture(
@@ -150,12 +167,10 @@ class TurnSamplerTest {
         val controller: RunController,
     ) {
         suspend fun sample(
-            provider: ScriptedLlmProvider,
             initialMessages: List<Msg> = emptyList(),
             render: suspend () -> List<Msg> = { emptyList() },
         ): Sampled =
             sampler.sample(
-                provider,
                 emptyList(),
                 false,
                 system = { emptyList() },

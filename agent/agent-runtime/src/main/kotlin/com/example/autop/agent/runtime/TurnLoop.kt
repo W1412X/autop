@@ -196,7 +196,6 @@ internal class TurnLoop(
         return when (
             val sampled =
                 sampler.sample(
-                    provider,
                     schemas,
                     finalRound,
                     system = { system },

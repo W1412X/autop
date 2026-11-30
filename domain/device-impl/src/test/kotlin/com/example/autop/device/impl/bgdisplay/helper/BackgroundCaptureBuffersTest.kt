@@ -3,15 +3,15 @@ package com.example.autop.device.impl.bgdisplay.helper
 import android.graphics.Bitmap
 import android.graphics.Color
 import com.google.common.truth.Truth.assertThat
-import java.nio.ByteBuffer
-import java.util.concurrent.Callable
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.ConscryptMode
+import java.nio.ByteBuffer
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

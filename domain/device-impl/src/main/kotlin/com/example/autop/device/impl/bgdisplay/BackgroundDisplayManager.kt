@@ -184,6 +184,7 @@ public class BackgroundDisplayManagerImpl
         private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
         private val sessions = HashMap<RunId, BackgroundDisplaySession>()
         private val creating = HashMap<RunId, CompletableDeferred<Outcome<BackgroundDisplaySession>>>()
+
         // 同一 owner 的 CREATE/RELEASE 必须完整串行：Host 按 sessionId 索引，旧 RELEASE 晚到会删掉新屏。
         private val lifecycles = HashMap<RunId, OwnerLifecycle>()
         private var closed = false
@@ -479,6 +480,7 @@ private class OwnerLifecycle(
     val mutex = Mutex()
     var users = 0
 }
+
 private const val RPC_GRACE_MS = 1_000L
 private const val HOST_CREATE_OPERATION_TIMEOUT_MS = 3_000L
 

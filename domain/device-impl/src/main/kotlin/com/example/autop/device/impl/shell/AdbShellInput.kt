@@ -192,13 +192,11 @@ public class AdbShellInput
         private fun openClient(port: Int): AdbClient? =
             runCatching {
                 val client = AdbClient(ADB_HOST, port, key)
-                try {
-                    client.connect()
-                    client
-                } catch (e: Throwable) {
+                runCatching { client.connect() }.getOrElse { error ->
                     runCatching { client.close() }
-                    throw e
+                    throw error
                 }
+                client
             }.getOrElse { error ->
                 Log.w(TAG, "connect to adbd failed on port $port", error)
                 connectPorts.forget()

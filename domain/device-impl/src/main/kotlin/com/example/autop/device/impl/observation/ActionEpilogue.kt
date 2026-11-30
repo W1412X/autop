@@ -155,44 +155,55 @@ public class ActionEpilogue
             var previousFrame: FrameSignature? = null
             val sample: suspend () -> String? =
                 if (mode == null || mode == ObserveMode.A11Y) {
-                    {
-                        when (val result = probe.sample(MODE_A11Y, ctx.config)) {
-                            is Outcome.Ok -> result.value?.fingerprint ?: unstableSample(background)
-                            is Outcome.Err -> {
-                                if (background && result.error.abortRun) throw AppErrorException(result.error)
-                                unstableSample(background)
-                            }
-                        }
-                    }
+                    { a11ySample(ctx, background) }
                 } else {
                     {
-                        when (val result = frameMotion.captureResult()) {
-                            is Outcome.Ok -> {
-                                val frame = result.value
-                                if (frame == null) {
-                                    unstableSample(background)
-                                } else {
-                                    val unchanged = previousFrame?.let { frameMotion.same(it, frame) } == true
-                                    previousFrame = frame
-                                    if (unchanged) frame.hash.toString() else null
-                                }
-                            }
-                            is Outcome.Err -> {
-                                if (background && result.error.abortRun) throw AppErrorException(result.error)
-                                unstableSample(background)
-                            }
-                        }
+                        val sampled = visualSample(background, previousFrame)
+                        previousFrame = sampled.frame ?: previousFrame
+                        sampled.signature
                     }
                 }
             if (background) {
                 return stabilizer.awaitStable(cfg.quietMs, waitMs ?: cfg.maxWaitMs, cfg.firstEventTimeoutMs, sample)
             }
-            val waitStart = clock.nowMillis()
+            val waitStart = clock.elapsedMillis()
             activityMonitor.markSelfActionWindow(waitStart, waitStart + touch.selfActionMaxMs)
             val wait = stabilizer.awaitStable(cfg.quietMs, waitMs ?: cfg.maxWaitMs, cfg.firstEventTimeoutMs, sample)
-            activityMonitor.markSelfActionWindow(waitStart, clock.nowMillis() + touch.selfActionGraceMs)
+            activityMonitor.markSelfActionWindow(waitStart, clock.elapsedMillis() + touch.selfActionGraceMs)
             return wait
         }
+
+        private suspend fun a11ySample(
+            ctx: ToolContext,
+            background: Boolean,
+        ): String? =
+            when (val result = probe.sample(MODE_A11Y, ctx.config)) {
+                is Outcome.Ok -> result.value?.fingerprint ?: unstableSample(background)
+                is Outcome.Err -> {
+                    if (background && result.error.abortRun) throw AppErrorException(result.error)
+                    unstableSample(background)
+                }
+            }
+
+        private suspend fun visualSample(
+            background: Boolean,
+            previousFrame: FrameSignature?,
+        ): VisualSample =
+            when (val result = frameMotion.captureResult()) {
+                is Outcome.Ok -> {
+                    val frame = result.value
+                    if (frame == null) {
+                        VisualSample(unstableSample(background), null)
+                    } else {
+                        val unchanged = previousFrame?.let { frameMotion.same(it, frame) } == true
+                        VisualSample(if (unchanged) frame.hash.toString() else null, frame)
+                    }
+                }
+                is Outcome.Err -> {
+                    if (background && result.error.abortRun) throw AppErrorException(result.error)
+                    VisualSample(unstableSample(background), null)
+                }
+            }
 
         /** 智能体路径的固定等待：等待前后登记自身动作窗口。 */
         private suspend fun fixedWait(
@@ -204,10 +215,10 @@ public class ActionEpilogue
                 return
             }
             val touch = ctx.config[DeviceConfig.TOUCH]
-            val start = clock.nowMillis()
+            val start = clock.elapsedMillis()
             activityMonitor.markSelfActionWindow(start, start + touch.selfActionMaxMs)
             delay(ms)
-            activityMonitor.markSelfActionWindow(start, clock.nowMillis() + touch.selfActionGraceMs)
+            activityMonitor.markSelfActionWindow(start, clock.elapsedMillis() + touch.selfActionGraceMs)
         }
 
         /** 后台无真实无障碍事件，采样失败/无帧不能当作“与上次相同”而提前判稳。 */
@@ -227,6 +238,11 @@ public class ActionEpilogue
         private data class Wait(
             val ms: Long,
             val clamped: Boolean,
+        )
+
+        private data class VisualSample(
+            val signature: String?,
+            val frame: FrameSignature?,
         )
 
         private companion object {

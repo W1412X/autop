@@ -39,13 +39,12 @@ internal class BackgroundCaptureBuffers(
         }
         target.flip()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        return try {
-            bitmap.copyPixelsFromBuffer(target)
-            bitmap
-        } catch (error: Throwable) {
+        val copied = runCatching { bitmap.copyPixelsFromBuffer(target) }
+        if (copied.isFailure) {
             bitmap.recycle()
-            throw error
+            copied.getOrThrow()
         }
+        return bitmap
     }
 
     /** 编码结果独立于复用输出缓冲，调用方转 Base64 期间内容不会被下一次截图覆盖。 */

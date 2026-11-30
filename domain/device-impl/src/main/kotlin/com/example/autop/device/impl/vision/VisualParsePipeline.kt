@@ -75,7 +75,8 @@ internal object VisualParsePipeline {
         if (!engines.ready) return null
         val floor = engines.detector.deployConf ?: options.minConfidence
         val kept =
-            gate.run { engines.detector.detect(image) }
+            gate
+                .run { engines.detector.detect(image) }
                 .filter { it.confidence >= floor && inArea(it.bounds, options.area) }
         val refined = categorize(engines.detector, kept, image)
         val finalDets = gate.run { engines.states.classify(image, refined) }

@@ -29,9 +29,9 @@ import com.example.autop.device.currentDisplayTarget
 import com.example.autop.device.impl.SnapshotCapturer
 import com.example.autop.device.impl.SnapshotSerializer
 import com.example.autop.device.impl.deviceHistory
-import com.example.autop.device.impl.withBitmap
 import com.example.autop.device.impl.vision.FrameSignature
 import com.example.autop.device.impl.vision.frameSignatureOf
+import com.example.autop.device.impl.withBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout

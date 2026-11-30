@@ -10,10 +10,10 @@ import com.example.autop.core.config.ConfigProvider
 import com.example.autop.core.config.DeviceChangeSection
 import com.example.autop.core.config.DeviceConfig
 import com.example.autop.device.ScreenReader
-import com.example.autop.device.impl.withBitmap
 import com.example.autop.device.impl.vision.FrameSignature
 import com.example.autop.device.impl.vision.VisualFrameDiff
 import com.example.autop.device.impl.vision.frameSignatureOf
+import com.example.autop.device.impl.withBitmap
 import javax.inject.Inject
 import javax.inject.Singleton
 

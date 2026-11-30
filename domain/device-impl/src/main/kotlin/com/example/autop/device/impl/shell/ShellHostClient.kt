@@ -87,11 +87,11 @@ internal class ShellHostClient(
         op: JSONObject,
         timeoutMs: Long,
     ): JSONObject {
+        ensureAlive()
         val id = nextId.getAndIncrement()
         val reply = CompletableDeferred<JSONObject>()
         pending[id] = reply
         try {
-            if (!alive) throw ShellHostTransportException("shell host is not alive")
             val line = (op.put("id", id).toString() + "\n").toByteArray(Charsets.UTF_8)
             withContext(io) { write(line) }
             return withTimeout(timeoutMs) { reply.await() }
@@ -104,6 +104,10 @@ internal class ShellHostClient(
         } finally {
             pending.remove(id)
         }
+    }
+
+    private fun ensureAlive() {
+        if (!alive) throw ShellHostTransportException("shell host is not alive")
     }
 
     /** 关闭底层流（宿主读到 EOF 后清理全部 job 并退出）。幂等。 */

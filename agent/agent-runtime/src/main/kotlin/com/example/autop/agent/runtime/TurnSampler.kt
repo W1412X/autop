@@ -50,9 +50,11 @@ internal class TurnSampler(
     private var turn = 0
     private lateinit var fallback: FallbackMode
     private lateinit var requestBuilder: RequestBuilder
+    private lateinit var provider: LlmProvider
 
     /** 绑定模型能力（docs/tech/04 §3.2/§3.5/§3.8）。 */
     fun bindProfile(provider: LlmProvider) {
+        this.provider = provider
         val profile = provider.profile
         fallback =
             FallbackMode(
@@ -90,7 +92,6 @@ internal class TurnSampler(
      * [initialMessages] 复用本轮守卫/估算已渲染的视图，只用于第一次请求；重试或压缩后仍调用 [render] 取最新内容。
      */
     suspend fun sample(
-        provider: LlmProvider,
         schemas: List<ToolSchema>,
         finalRound: Boolean,
         system: () -> List<SystemPart>,
@@ -110,19 +111,16 @@ internal class TurnSampler(
                 }
             requestBuilder.build(system(), messages, schemas, finalRound)
         }
-        val first = streamWithRetry(provider, build)
+        val first = streamWithRetry(build)
         if (first !is Sampled.Failed || first.error.code != LlmErrorCodes.CONTEXT_EXCEEDED) return first
         return when (val compacted = compact()) {
             is CompactResult.End -> Sampled.Failed(compacted.error)
-            CompactResult.Continue -> streamWithRetry(provider, build)
+            CompactResult.Continue -> streamWithRetry(build)
         }
     }
 
     /** 流式中途可重试错误的回合级重试（WP6.6）：指数退避，超限返回最后一次失败。 */
-    private suspend fun streamWithRetry(
-        provider: LlmProvider,
-        build: suspend () -> LlmRequest,
-    ): Sampled {
+    private suspend fun streamWithRetry(build: suspend () -> LlmRequest): Sampled {
         val cfg = req.config[AgentConfig.SAMPLING]
         var attempt = 0
         while (true) {

@@ -243,7 +243,8 @@ internal class VisualParsePipelineParallelTest {
                 )
             }
 
-            assertThat(threads).containsExactly("visual-gate-test", "visual-gate-test")
+            assertThat(threads.map { it.substringBefore(" @") })
+                .containsExactly("visual-gate-test", "visual-gate-test")
         } finally {
             gatePool.shutdownNow()
         }
