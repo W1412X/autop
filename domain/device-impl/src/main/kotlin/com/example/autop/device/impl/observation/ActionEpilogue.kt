@@ -166,10 +166,10 @@ public class ActionEpilogue
             if (background) {
                 return stabilizer.awaitStable(cfg.quietMs, waitMs ?: cfg.maxWaitMs, cfg.firstEventTimeoutMs, sample)
             }
-            val waitStart = clock.elapsedMillis()
+            val waitStart = clock.nowMillis()
             activityMonitor.markSelfActionWindow(waitStart, waitStart + touch.selfActionMaxMs)
             val wait = stabilizer.awaitStable(cfg.quietMs, waitMs ?: cfg.maxWaitMs, cfg.firstEventTimeoutMs, sample)
-            activityMonitor.markSelfActionWindow(waitStart, clock.elapsedMillis() + touch.selfActionGraceMs)
+            activityMonitor.markSelfActionWindow(waitStart, clock.nowMillis() + touch.selfActionGraceMs)
             return wait
         }
 
@@ -215,10 +215,10 @@ public class ActionEpilogue
                 return
             }
             val touch = ctx.config[DeviceConfig.TOUCH]
-            val start = clock.elapsedMillis()
+            val start = clock.nowMillis()
             activityMonitor.markSelfActionWindow(start, start + touch.selfActionMaxMs)
             delay(ms)
-            activityMonitor.markSelfActionWindow(start, clock.elapsedMillis() + touch.selfActionGraceMs)
+            activityMonitor.markSelfActionWindow(start, clock.nowMillis() + touch.selfActionGraceMs)
         }
 
         /** 后台无真实无障碍事件，采样失败/无帧不能当作“与上次相同”而提前判稳。 */
