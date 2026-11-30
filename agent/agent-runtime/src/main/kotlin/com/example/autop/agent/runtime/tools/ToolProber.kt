@@ -106,14 +106,14 @@ public class ToolProber(
             )
         }
         val args = parseArgs(argsJson) ?: fixtureFor(toolName)
-        val start = clock.nowMillis()
+        val start = clock.elapsedMillis()
         val output = runTool(tool, args, probeContext())
         return record(
             ToolProbeResult(
                 toolName = toolName,
                 args = args.toString(),
                 ok = output.ok,
-                durationMs = clock.nowMillis() - start,
+                durationMs = clock.elapsedMillis() - start,
                 summary = probeSummaryOf(output),
                 atMillis = clock.nowMillis(),
                 images = imagesOf(output),

@@ -66,6 +66,12 @@ class ConfigKeysTest {
     }
 
     @Test
+    fun `wait section rejects non positive timing values`() {
+        assertThat(DeviceWaitSection().validate()).isEmpty()
+        assertThat(DeviceWaitSection(pollMs = 0, defaultTimeoutMs = -1).validate()).hasSize(2)
+    }
+
+    @Test
     fun `vision parallel section validates thread ranges`() {
         assertThat(DeviceVisionParallelSection().validate()).isEmpty()
         assertThat(DeviceVisionParallelSection(maxThreads = 1, cropOrtThreads = 0).validate()).isEmpty()

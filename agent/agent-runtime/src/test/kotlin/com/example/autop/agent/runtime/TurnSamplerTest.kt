@@ -14,7 +14,10 @@ import com.example.autop.core.common.AppError
 import com.example.autop.core.common.RunId
 import com.example.autop.core.testing.FakeClock
 import com.example.autop.core.testing.FakeConfigProvider
+import com.example.autop.llm.Block
 import com.example.autop.llm.LlmErrorCodes
+import com.example.autop.llm.Msg
+import com.example.autop.llm.Role
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
@@ -70,6 +73,54 @@ class TurnSamplerTest {
             assertThat(provider.requests).hasSize(3)
         }
 
+    @Test
+    fun `first request reuses initial messages without rendering again`() =
+        runTest {
+            val provider = ScriptedLlmProvider().say("好")
+            val fixture = fixture(this, provider)
+            val initial = listOf(Msg(Role.USER, listOf(Block.Text("已渲染视图"))))
+            var renderCalls = 0
+
+            val sampled =
+                fixture.sample(provider, initial) {
+                    renderCalls += 1
+                    listOf(Msg(Role.USER, listOf(Block.Text("最新视图"))))
+                }
+
+            assertThat(sampled).isInstanceOf(Sampled.Ok::class.java)
+            assertThat(provider.requests.single().messages).contains(initial.single())
+            assertThat(renderCalls).isEqualTo(0)
+        }
+
+    @Test
+    fun `retry and context exceeded rebuild use fresh rendered messages`() =
+        runTest {
+            val provider =
+                ScriptedLlmProvider()
+                    .fail(AppError(code = LlmErrorCodes.NETWORK, message = "boom", retryable = true))
+                    .fail(AppError(code = LlmErrorCodes.CONTEXT_EXCEEDED, message = "too long"))
+                    .say("好")
+            val fixture = fixture(this, provider)
+            var renderCalls = 0
+
+            val sampled =
+                fixture.sample(
+                    provider,
+                    listOf(Msg(Role.USER, listOf(Block.Text("初始视图")))),
+                ) {
+                    renderCalls += 1
+                    listOf(Msg(Role.USER, listOf(Block.Text("最新视图 $renderCalls"))))
+                }
+
+            assertThat(sampled).isInstanceOf(Sampled.Ok::class.java)
+            assertThat(provider.requests).hasSize(3)
+            assertThat(provider.requests[0].messages.single().blocks).containsExactly(Block.Text("初始视图"))
+            assertThat(provider.requests[1].messages.single().blocks).containsExactly(Block.Text("最新视图 1"))
+            assertThat(provider.requests[2].messages.single().blocks).containsExactly(Block.Text("最新视图 2"))
+            assertThat(renderCalls).isEqualTo(2)
+            assertThat(fixture.controller.events.replayCache.filterIsInstance<AgentEvent.SampleRetrying>()).hasSize(1)
+        }
+
     private suspend fun fixture(
         scope: kotlinx.coroutines.CoroutineScope,
         provider: ScriptedLlmProvider,
@@ -98,13 +149,18 @@ class TurnSamplerTest {
         private val sampler: TurnSampler,
         val controller: RunController,
     ) {
-        suspend fun sample(provider: ScriptedLlmProvider): Sampled =
+        suspend fun sample(
+            provider: ScriptedLlmProvider,
+            initialMessages: List<Msg> = emptyList(),
+            render: suspend () -> List<Msg> = { emptyList() },
+        ): Sampled =
             sampler.sample(
                 provider,
                 emptyList(),
                 false,
                 system = { emptyList() },
-                render = { emptyList() },
+                initialMessages = initialMessages,
+                render = render,
                 compact = { CompactResult.Continue },
             )
     }

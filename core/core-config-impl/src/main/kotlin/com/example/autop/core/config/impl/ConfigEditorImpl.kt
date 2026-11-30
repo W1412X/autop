@@ -12,6 +12,8 @@ import com.example.autop.core.config.putSchemaVersion
 import com.example.autop.core.config.resolvePath
 import com.example.autop.core.config.setPath
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -30,39 +32,48 @@ internal class ConfigEditorImpl(
     private val overrides: OverridesStore,
     private val logger: Logger,
 ) : ConfigEditor {
+    // setOverride 的“读→校验→写”与 clearOverride 必须作为同一临界区；DataStore 只保证
+    // update 本身原子，无法防止两个调用各自基于旧快照计算后互相覆盖。
+    private val mutex = Mutex()
+    private val owners = keys.sortedByDescending { it.path.length }
+    private val defaultSections = keys.associate { it.path to encodeDefaultSection(it) }
+
     override suspend fun setOverride(
         path: String,
         value: JsonElement,
-    ): Outcome<Unit> {
-        val owner = ownerKey(path)?.takeIf { pathExists(it, path) } ?: return unknownPath(path)
-        val current = stripSchemaVersion(overrides.data.first())
-        val candidate = if (value is JsonNull) removeFromPath(current, path) else setPath(current, path, value)
-        val snapshot = buildConfigSnapshot(defaults, keys, listOf(candidate), logger)
-        val problem = snapshot.problems().firstOrNull { it.startsWith("${owner.path}: ") }
-        return if (problem != null) {
-            Outcome.Err(AppError(code = ConfigErrorCodes.INVALID, message = problem))
-        } else {
+    ): Outcome<Unit> =
+        mutex.withLock {
+            val owner = ownerKey(path)?.takeIf { pathExists(it, path) } ?: return@withLock unknownPath(path)
+            val current = stripSchemaVersion(overrides.data.first())
+            val candidate = if (value is JsonNull) removeFromPath(current, path) else setPath(current, path, value)
+            val snapshot = buildConfigSnapshot(defaults, keys, listOf(candidate), logger)
+            val problem = snapshot.problems().firstOrNull { it.startsWith("${owner.path}: ") }
+            if (problem != null) {
+                Outcome.Err(AppError(code = ConfigErrorCodes.INVALID, message = problem))
+            } else {
+                overrides.update { putSchemaVersion(candidate, CURRENT_SCHEMA_VERSION) }
+                Outcome.Ok(Unit)
+            }
+        }
+
+    override suspend fun clearOverride(path: String) {
+        mutex.withLock {
+            val candidate = removeFromPath(stripSchemaVersion(overrides.data.first()), path)
             overrides.update { putSchemaVersion(candidate, CURRENT_SCHEMA_VERSION) }
-            Outcome.Ok(Unit)
         }
     }
 
-    override suspend fun clearOverride(path: String) {
-        val candidate = removeFromPath(stripSchemaVersion(overrides.data.first()), path)
-        overrides.update { putSchemaVersion(candidate, CURRENT_SCHEMA_VERSION) }
-    }
-
-    override suspend fun userOverrides(): JsonObject = stripSchemaVersion(overrides.data.first())
+    override suspend fun userOverrides(): JsonObject = mutex.withLock { stripSchemaVersion(overrides.data.first()) }
 
     private fun ownerKey(path: String): ConfigKey<*>? =
-        keys.filter { path == it.path || path.startsWith("${it.path}.") }.maxByOrNull { it.path.length }
+        owners.firstOrNull { path == it.path || path.startsWith("${it.path}.") }
 
     private fun pathExists(
         owner: ConfigKey<*>,
         path: String,
     ): Boolean {
         val relative = path.removePrefix(owner.path).removePrefix(".")
-        return relative.isEmpty() || resolvePath(encodeDefaultSection(owner), relative) != null
+        return relative.isEmpty() || resolvePath(defaultSections.getValue(owner.path), relative) != null
     }
 
     private fun unknownPath(path: String): Outcome.Err =

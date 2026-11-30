@@ -206,12 +206,39 @@ class ToolRouterTest {
             assertThat(beforeEachCount).isEqualTo(2)
         }
 
+    @Test
+    fun `uncertain parallel failure skips later writes but not reads`() =
+        runTest {
+            val shell =
+                ScriptedTool(
+                    id = "tool.shell",
+                    name = "shell",
+                    access = ToolAccess.WRITE_SYSTEM,
+                    result = { failOutput(effectMayHaveHappened = true) },
+                    parallel = true,
+                )
+            val read = ScriptedTool("tool.memory_list", "memory_list", ToolAccess.READ_MEMORY) { okOutput() }
+            val write = ScriptedScreenTool("tool.tap", "tap") { okOutput() }
+            val outputs =
+                router(listOf(shell, read, write))
+                    .execute(
+                        calls = listOf(call("shell"), call("memory_list"), call("tap")),
+                        ctx = ctx(),
+                        emitResult = {},
+                        emitInjected = {},
+                    )
+
+            assertThat(outputs[1].ok).isTrue()
+            assertThat(outputs[2].error?.code).isEqualTo(AgentErrorCodes.SKIPPED_PREVIOUS_FAILED)
+        }
+
     private fun okOutput(): ToolOutput = ToolOutput(ok = true, content = listOf(Block.Text("ok")))
 
-    private fun failOutput(): ToolOutput =
+    private fun failOutput(effectMayHaveHappened: Boolean = true): ToolOutput =
         ToolOutput(
             ok = false,
             content = emptyList(),
+            effectMayHaveHappened = effectMayHaveHappened,
             error =
                 com.example.autop.core.common
                     .AppError("device.action_failed", "failed"),
@@ -286,10 +313,13 @@ class ToolRouterTest {
         override val id: String,
         name: String,
         override val access: ToolAccess,
+        private val parallel: Boolean = false,
         private val result: suspend () -> ToolOutput,
     ) : Tool {
         override val spec: ToolSpec = toolSpec(name = name, descriptionPromptId = "tool.fake") { }
         override val requiredCapabilities: Set<Capability> = emptySet()
+
+        override fun parallelizable(args: JsonObject): Boolean = parallel
 
         override suspend fun invoke(
             args: JsonObject,

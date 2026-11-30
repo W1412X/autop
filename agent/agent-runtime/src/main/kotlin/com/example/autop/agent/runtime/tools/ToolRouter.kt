@@ -108,13 +108,22 @@ internal class ToolRouter(
                             }
                         }.awaitAll()
                 }
+                skip =
+                    (i until end).fold(skip) { current, idx ->
+                        val result = results[idx]
+                        if (result == null) {
+                            current
+                        } else {
+                            mergeSkip(current, skipAfter(result.output, byName[result.call.name]))
+                        }
+                    }
                 i = end
             } else {
                 beforeEach()
                 val r = runBatchCall(calls[i], ctx, skip)
                 results[i] = r
                 emitResult(toEvent(r))
-                if (skip == null) skip = skipAfter(r.output, byName[calls[i].name])
+                skip = mergeSkip(skip, skipAfter(r.output, byName[calls[i].name]))
                 i++
             }
         }
@@ -157,6 +166,15 @@ internal class ToolRouter(
             // ADR-0041：确定未派发的失败不影响后续写操作；可能已派发的失败才跳过。
             !output.ok && output.effectMayHaveHappened && isWrite(tool) -> SkipReason.PREVIOUS_FAILED
             else -> null
+        }
+
+    private fun mergeSkip(
+        current: SkipReason?,
+        next: SkipReason?,
+    ): SkipReason? =
+        when {
+            current == SkipReason.AFTER_CONTROL || next == SkipReason.AFTER_CONTROL -> SkipReason.AFTER_CONTROL
+            else -> current ?: next
         }
 
     private fun isReadOnly(tool: Tool?): Boolean =

@@ -47,6 +47,28 @@ class GuardTest {
         }
 
     @Test
+    fun `final round ignores tool calls even when model returns native call`() =
+        runTest {
+            val tool = FakeTool()
+            val h =
+                RuntimeHarness(
+                    tools = setOf(tool),
+                    configOverrides = overridesOf("agent", "budget", "maxSteps" to 1),
+                )
+            h.llm
+                .call(FakeTool.FAKE_NAME to "{}")
+                .call(FakeTool.FAKE_NAME to "{}")
+                .say("不应执行工具")
+            val thread = h.newThread()
+
+            val finished = h.start(this, threadId = thread).await()
+
+            assertThat(finished.status).isEqualTo(RunOutcome.BUDGET_EXHAUSTED)
+            assertThat(tool.invocations).hasSize(1)
+            assertThat(h.llm.requests).hasSize(2)
+        }
+
+    @Test
     fun `10a 熔断 Warn：注入提示后继续 并可正常结束`() =
         runTest {
             val tool = failingTool()

@@ -1,12 +1,19 @@
 package com.example.autop.core.config.impl
 
 import app.cash.turbine.test
+import com.example.autop.core.common.DispatcherProvider
 import com.example.autop.core.config.AgentConfig
 import com.example.autop.core.config.AllConfigKeys
 import com.example.autop.core.config.CURRENT_SCHEMA_VERSION
 import com.example.autop.core.config.putSchemaVersion
 import com.example.autop.core.config.setPath
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -35,6 +42,54 @@ class ConfigProviderImplTest {
             assertThat(provider.current()[AgentConfig.COMPACTION].retries).isEqualTo(2)
             setOverrideInStore("agent.compaction.retries", JsonPrimitive(9))
             assertThat(provider.current()[AgentConfig.COMPACTION].retries).isEqualTo(9)
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `awaitLoaded waits for the first persisted snapshot`() =
+        runTest {
+            val documents = MutableSharedFlow<JsonObject>()
+            val store =
+                object : OverridesStore {
+                    override val data = documents
+
+                    override suspend fun update(transform: (JsonObject) -> JsonObject) = Unit
+                }
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val dispatchers =
+                object : DispatcherProvider {
+                    override val main: CoroutineDispatcher = dispatcher
+                    override val io: CoroutineDispatcher = dispatcher
+                    override val default: CoroutineDispatcher = dispatcher
+                }
+            val provider = ConfigProviderImpl(defaults, AllConfigKeys.ALL, store, dispatchers, NoopLogger)
+            var loaded = false
+            val waiter =
+                launch {
+                    provider.awaitLoaded()
+                    loaded = true
+                }
+
+            runCurrent()
+            assertThat(loaded).isFalse()
+            val document =
+                putSchemaVersion(
+                    JsonObject(
+                        mapOf(
+                            "agent" to
+                                JsonObject(
+                                    mapOf("compaction" to JsonObject(mapOf("retries" to JsonPrimitive(9)))),
+                                ),
+                        ),
+                    ),
+                    CURRENT_SCHEMA_VERSION,
+                )
+            documents.emit(document)
+            runCurrent()
+
+            assertThat(loaded).isTrue()
+            assertThat(provider.current()[AgentConfig.COMPACTION].retries).isEqualTo(9)
+            waiter.cancel()
         }
 
     @Test

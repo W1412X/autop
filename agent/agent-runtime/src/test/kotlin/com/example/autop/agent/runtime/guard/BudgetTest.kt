@@ -6,6 +6,7 @@
 package com.example.autop.agent.runtime.guard
 
 import com.example.autop.agent.ToolOutput
+import com.example.autop.core.common.Clock
 import com.example.autop.core.config.AgentBudgetSection
 import com.example.autop.core.testing.FakeClock
 import com.example.autop.llm.Usage
@@ -16,7 +17,7 @@ import org.junit.Test
 
 class BudgetTest {
     @Test
-    fun `duration budget starts at construction time on wall clock epochs`() {
+    fun `duration budget starts at construction time regardless of wall clock epoch`() {
         val clock = FakeClock(EPOCH_NOW_MS)
         val budget = Budget(AgentBudgetSection(maxDurationMs = LIMIT_MS), clock)
 
@@ -28,17 +29,36 @@ class BudgetTest {
     }
 
     @Test
-    fun `explicit startMillis anchors the duration check`() {
+    fun `explicit elapsed start anchors the duration check`() {
         val clock = FakeClock(EPOCH_NOW_MS)
         val budget =
             Budget(
                 AgentBudgetSection(maxDurationMs = LIMIT_MS),
                 clock,
-                startMillis = EPOCH_NOW_MS - LIMIT_MS + 1,
+                startElapsedMillis = EPOCH_NOW_MS - LIMIT_MS + 1,
             )
 
         assertThat(budget.reason()).isNull()
         clock.advanceBy(1)
+        assertThat(budget.reason()).isEqualTo("duration")
+    }
+
+    @Test
+    fun `wall clock jumps do not change duration budget`() {
+        var wall = EPOCH_NOW_MS
+        var elapsed = 0L
+        val clock =
+            object : Clock {
+                override fun nowMillis(): Long = wall
+
+                override fun elapsedMillis(): Long = elapsed
+            }
+        val budget = Budget(AgentBudgetSection(maxDurationMs = LIMIT_MS), clock)
+
+        wall += 24 * HOURS_MS
+        assertThat(budget.reason()).isNull()
+        assertThat(budget.usage().durationMs).isEqualTo(0)
+        elapsed = LIMIT_MS
         assertThat(budget.reason()).isEqualTo("duration")
     }
 

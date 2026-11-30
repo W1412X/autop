@@ -17,6 +17,7 @@ import com.example.autop.agent.runtime.testing.NoopLogger
 import com.example.autop.agent.runtime.testing.TestPromptRepository
 import com.example.autop.agent.toolSpec
 import com.example.autop.core.common.AppError
+import com.example.autop.core.common.AppErrorException
 import com.example.autop.core.common.Capability
 import com.example.autop.core.common.Outcome
 import com.example.autop.core.common.RunId
@@ -52,6 +53,22 @@ class ToolExecutorTest {
             assertThat(text).contains("device.action_failed")
             assertThat(text).contains("device style message")
             assertThat(text).contains("换个方式")
+        }
+
+    @Test
+    fun `normalized app errors keep their code and abort semantics`() =
+        runTest {
+            val failure = AppError("device.bg_released", "display released", abortRun = true)
+            val tool =
+                ScriptedTool("tool.t1", "t1") {
+                    throw AppErrorException(failure)
+                }
+
+            val result = executor(tool).runOne(call("t1"), ctx())
+
+            assertThat(result.output.ok).isFalse()
+            assertThat(result.output.error).isEqualTo(failure)
+            assertThat((result.output.content.single() as Block.Text).text).contains("device.bg_released")
         }
 
     @Test

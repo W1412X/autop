@@ -17,15 +17,21 @@ import com.example.autop.agent.ReplayableAction
 import com.example.autop.agent.ToolOutput
 import com.example.autop.agent.ToolResultEvent
 import com.example.autop.core.common.AppError
+import com.example.autop.core.common.Clock
 import com.example.autop.core.common.Outcome
 import com.example.autop.core.common.RunId
+import com.example.autop.core.common.SystemClock
 import com.example.autop.core.config.ConfigSnapshot
 import com.example.autop.core.testing.FakeConfigProvider
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class ReplayRunnerTest {
     @Test
     fun `全部步骤匹配则完整回放并收口`() =
@@ -81,6 +87,61 @@ class ReplayRunnerTest {
 
             assertThat(outcome.diverged).isNull()
             assertThat(outcome.completedSteps).isEqualTo(1)
+        }
+
+    @Test
+    fun `慢速采样计入前置状态等待窗口`() =
+        runTest {
+            val target = step("tool.a", keys = listOf("k"))
+            val wrong = step("tool.x", keys = listOf("z")).pre
+            var samples = 0
+            val probe =
+                object : ReplayStateProbe {
+                    override suspend fun sample(
+                        observeMode: String,
+                        config: ConfigSnapshot,
+                    ): Outcome<ReplayStateSample> {
+                        samples++
+                        delay(80)
+                        return Outcome.Ok(wrong)
+                    }
+                }
+            val runner =
+                runner(
+                    steps = listOf(target),
+                    probe = probe,
+                    waitMs = 200,
+                    pollMs = 50,
+                    clock = SchedulerClock(testScheduler),
+                ) { _, _ -> ok() }
+
+            val outcome = runner.run()
+
+            assertThat(outcome.diverged?.reason).isEqualTo(ReplayRunner.REASON_STATE_MISMATCH)
+            assertThat(samples).isEqualTo(2)
+            assertThat(testScheduler.currentTime).isEqualTo(210)
+        }
+
+    @Test
+    fun `墙钟跳变不缩短前置状态等待窗口`() =
+        runTest {
+            val target = step("tool.a", keys = listOf("k"))
+            val wrong = step("tool.x", keys = listOf("z")).pre
+            var samples = 0
+            val probe = probeOf { samples++; wrong }
+            val clock =
+                object : Clock {
+                    override fun nowMillis(): Long = testScheduler.currentTime + DAY_MS
+
+                    override fun elapsedMillis(): Long = testScheduler.currentTime
+                }
+            val runner = runner(listOf(target), probe, waitMs = 50, pollMs = 50, clock = clock) { _, _ -> ok() }
+
+            val outcome = runner.run()
+
+            assertThat(outcome.diverged?.reason).isEqualTo(ReplayRunner.REASON_STATE_MISMATCH)
+            assertThat(samples).isEqualTo(2)
+            assertThat(testScheduler.currentTime).isEqualTo(50)
         }
 
     @Test
@@ -155,12 +216,14 @@ class ReplayRunnerTest {
         names: Map<String, String> = mapOf("tool.a" to "a", "tool.b" to "b", "tool.c" to "c"),
         waitMs: Long = 0,
         pollMs: Long = 0,
+        clock: Clock = SystemClock(),
         execute: suspend (String, ReplayableAction) -> ToolOutput,
     ): ReplayRunner =
         ReplayRunner(
             plan = planOf(steps, waitMs = waitMs, pollMs = pollMs),
             probe = probe,
             config = FakeConfigProvider().current(),
+            clock = clock,
             resolver = null,
             toolNameOf = { names[it] },
             emit = { emitted += it },
@@ -212,6 +275,12 @@ class ReplayRunnerTest {
 
     private fun jsonStr(value: String) = kotlinx.serialization.json.JsonPrimitive(value)
 
+    private class SchedulerClock(
+        private val scheduler: TestCoroutineScheduler,
+    ) : Clock {
+        override fun nowMillis(): Long = scheduler.currentTime
+    }
+
     /** 轮询采样替身：按下标取样本序列，越界重复最后一个；[sampleAt] 提供动态序列。 */
     private class ScriptedProbe(
         private val samples: List<ReplayStateSample>,
@@ -228,5 +297,9 @@ class ReplayRunnerTest {
             val s = sampleAt?.invoke(index) ?: samples[minOf(index, samples.size - 1)]
             return Outcome.Ok(s)
         }
+    }
+
+    private companion object {
+        const val DAY_MS = 86_400_000L
     }
 }

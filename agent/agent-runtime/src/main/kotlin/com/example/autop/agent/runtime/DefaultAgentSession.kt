@@ -166,6 +166,7 @@ internal class DefaultAgentSession(
                         ports.interaction,
                         ports.replayProbe,
                         ports.replayTargets,
+                        services.clock,
                     ),
             )
         val loop =

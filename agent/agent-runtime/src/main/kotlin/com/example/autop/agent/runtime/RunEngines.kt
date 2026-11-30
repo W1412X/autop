@@ -12,6 +12,7 @@ import com.example.autop.agent.runtime.guard.Budget
 import com.example.autop.agent.runtime.guard.CircuitBreaker
 import com.example.autop.agent.runtime.notes.RunNotes
 import com.example.autop.agent.runtime.state.RuntimeStateTracker
+import com.example.autop.core.common.Clock
 import com.example.autop.core.common.Logger
 import com.example.autop.core.prompt.PromptRepository
 import com.example.autop.llm.LlmGateway
@@ -27,6 +28,8 @@ internal class RunPorts(
     val replayProbe: ReplayStateProbe?,
     /** 回放目标重解析端口；未绑定时按记录坐标执行（§5.7）。 */
     val replayTargets: ReplayTargetResolver?,
+    /** 回放轮询按真实经过时间计窗口，避免慢采样放大 preStateWaitMs。 */
+    val clock: Clock,
 )
 
 /** 每个 Run 独立的引擎（含运行期计数状态）。 */

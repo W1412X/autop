@@ -9,12 +9,19 @@ import kotlinx.coroutines.CoroutineDispatcher
 public interface Clock {
     /** 墙钟毫秒（Unix epoch）。仅用于时间戳与排序，不用于测量耗时。 */
     public fun nowMillis(): Long
+
+    /** 单调计时毫秒，原点任意；仅用于同一时钟内的时间差，不受墙钟校准影响。 */
+    public fun elapsedMillis(): Long = nowMillis()
 }
 
 /** 进程内默认实现：系统墙钟。无状态，由 DI 提供为单例。 */
 public class SystemClock : Clock {
     override fun nowMillis(): Long = System.currentTimeMillis()
+
+    override fun elapsedMillis(): Long = System.nanoTime() / NANOS_PER_MILLI
 }
+
+private const val NANOS_PER_MILLI = 1_000_000L
 
 /**
  * 协程调度器注入点（docs/tech/02 §1.3）。禁止 `GlobalScope` 与硬编码 `Dispatchers.*`

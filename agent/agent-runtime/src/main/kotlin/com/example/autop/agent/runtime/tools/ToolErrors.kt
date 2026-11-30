@@ -20,12 +20,18 @@ internal class ToolErrors(
         code: String,
         message: String,
         hint: String? = null,
-    ): ToolOutput {
-        val text = render(ID_ERROR_RESULT, mapOf("code" to code, "message" to message, "hint" to (hint ?: "")))
+    ): ToolOutput = errorOutput(AppError(code = code, message = message, hint = hint))
+
+    fun errorOutput(error: AppError): ToolOutput {
+        val text =
+            render(
+                ID_ERROR_RESULT,
+                mapOf("code" to error.code, "message" to error.message, "hint" to (error.hint ?: "")),
+            )
         return ToolOutput(
             ok = false,
             content = listOf(Block.Text(text)),
-            error = AppError(code = code, message = message, hint = hint),
+            error = error,
         )
     }
 

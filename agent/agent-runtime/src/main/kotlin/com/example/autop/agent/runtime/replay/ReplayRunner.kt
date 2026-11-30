@@ -18,6 +18,7 @@ import com.example.autop.agent.ReplayTargetResolver
 import com.example.autop.agent.ReplayableAction
 import com.example.autop.agent.ToolOutput
 import com.example.autop.agent.ToolResultEvent
+import com.example.autop.core.common.Clock
 import com.example.autop.core.common.getOrNull
 import com.example.autop.core.config.ConfigSnapshot
 import com.example.autop.llm.Block
@@ -37,6 +38,7 @@ internal data class ReplayStepResult(
  * @param plan 回放计划（脚本 + 执行参数）。
  * @param probe 当前屏幕采样端口（device-impl）。
  * @param config Run 配置快照（采样用，WP2.8）。
+ * @param clock 轮询窗口的真实经过时间（采样耗时也计入 preStateWaitMs）。
  * @param resolver 目标重解析端口（§5.7）；null 时按记录坐标执行。
  * @param toolNameOf 工具 id → 模型可见工具名（写回放合成消息用）。
  * @param emit 写持久化事件（AssistantMessage(origin=REPLAY) 与 ToolResultEvent）。
@@ -46,6 +48,7 @@ internal class ReplayRunner(
     private val plan: ReplayPlan,
     private val probe: ReplayStateProbe,
     private val config: ConfigSnapshot,
+    private val clock: Clock,
     private val resolver: ReplayTargetResolver?,
     private val toolNameOf: (String) -> String?,
     private val emit: suspend (EventPayload) -> Unit,
@@ -86,7 +89,7 @@ internal class ReplayRunner(
     /** 在 `preStateWaitMs` 内按 `pollMs` 轮询采样，返回是否通过与最高相似度。 */
     private suspend fun waitForPreState(expected: ReplayStateSample): Match {
         val cfg = plan.config
-        var waited = 0L
+        val started = clock.elapsedMillis()
         var best = 0.0
         while (true) {
             val sample = probe.sample(expected.observeMode, config).getOrNull()
@@ -95,9 +98,9 @@ internal class ReplayRunner(
                 best = maxOf(best, s)
                 if (s >= cfg.threshold) return Match(true, best)
             }
-            if (waited >= cfg.preStateWaitMs) return Match(false, best)
-            delay(cfg.pollMs)
-            waited += cfg.pollMs
+            val remaining = cfg.preStateWaitMs - (clock.elapsedMillis() - started)
+            if (remaining <= 0) return Match(false, best)
+            delay(minOf(cfg.pollMs.coerceAtLeast(1L), remaining))
         }
     }
 

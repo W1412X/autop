@@ -1,10 +1,17 @@
 package com.example.autop.core.config.impl
 
 import com.example.autop.core.common.Outcome
+import com.example.autop.core.config.AgentCompactionSection
 import com.example.autop.core.config.AllConfigKeys
 import com.example.autop.core.config.ConfigErrorCodes
+import com.example.autop.core.config.ConfigKey
 import com.example.autop.core.config.setPath
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -25,6 +32,69 @@ class ConfigEditorImplTest {
                 .isEqualTo(setPath(JsonObject(emptyMap()), "agent.compaction.retries", JsonPrimitive(5)))
             editor.clearOverride("agent.compaction.retries")
             assertThat(editor.userOverrides()).isEqualTo(JsonObject(emptyMap()))
+        }
+
+    @Test
+    fun `concurrent edits preserve both fields`() =
+        runTest {
+            val state = MutableStateFlow<JsonObject>(JsonObject(emptyMap()))
+            val slowStore =
+                object : OverridesStore {
+                    override val data: Flow<JsonObject> =
+                        flow {
+                            val snapshot = state.value
+                            delay(10)
+                            emit(snapshot)
+                        }
+
+                    override suspend fun update(transform: (JsonObject) -> JsonObject) {
+                        state.value = transform(state.value)
+                    }
+                }
+            val concurrentEditor = ConfigEditorImpl(defaults, AllConfigKeys.ALL, slowStore, NoopLogger)
+
+            val retries = launch { concurrentEditor.setOverride("agent.compaction.retries", JsonPrimitive(5)) }
+            val ratio = launch { concurrentEditor.setOverride("agent.compaction.thresholdRatio", JsonPrimitive(0.8)) }
+            retries.join()
+            ratio.join()
+
+            assertThat(concurrentEditor.userOverrides()).isEqualTo(
+                JsonObject(
+                    mapOf(
+                        "agent" to
+                            JsonObject(
+                                mapOf(
+                                    "compaction" to
+                                        JsonObject(
+                                            mapOf(
+                                                "retries" to JsonPrimitive(5),
+                                                "thresholdRatio" to JsonPrimitive(0.8),
+                                            ),
+                                        ),
+                                ),
+                            ),
+                    ),
+                ),
+            )
+        }
+
+    @Test
+    fun `default section is encoded once for repeated edits`() =
+        runTest {
+            var defaultCalls = 0
+            val key =
+                ConfigKey("agent.compaction", AgentCompactionSection.serializer()) {
+                    defaultCalls++
+                    AgentCompactionSection()
+                }
+            val cachedEditor = ConfigEditorImpl(defaults, listOf(key), FakeOverridesStore(), NoopLogger)
+
+            assertThat(cachedEditor.setOverride("agent.compaction.retries", JsonPrimitive(4)))
+                .isInstanceOf(Outcome.Ok::class.java)
+            assertThat(cachedEditor.setOverride("agent.compaction.thresholdRatio", JsonPrimitive(0.8)))
+                .isInstanceOf(Outcome.Ok::class.java)
+
+            assertThat(defaultCalls).isEqualTo(1)
         }
 
     @Test

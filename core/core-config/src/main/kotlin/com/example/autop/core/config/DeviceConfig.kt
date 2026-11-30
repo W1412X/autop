@@ -170,18 +170,18 @@ public data class DeviceVisionIconSection(
 ) : ConfigSection
 
 /**
- * `device.vision.parallel`：视觉解析并行度（ADR-0026）。叶子内文字定位（det）→ 识别（rec）、
- * 图标分类三条支路共用同一个推理并发上限，不再分阶段单独限流。
+ * `device.vision.parallel`：视觉解析并行度（ADR-0026）。整图检测、状态分类、文字定位、识别、
+ * 图标分类共用同一个跨帧推理并发上限，不再分阶段单独限流。
  */
 @Serializable
 public data class DeviceVisionParallelSection(
     /**
-     * 同时在途的推理调用数上限（det / rec / 图标分类共用）；1 = 完全串行。
+     * 同时在途的推理调用数上限（检测 / 状态分类 / 文字定位 / 识别 / 图标分类共用）；1 = 完全串行。
      * 实际取值不超过 CPU 核数 − 1（至少 1）。PC 实测并发超过 4 后收益递减、内存仍线性增长（约 +120MB/路）。
      */
     @SerialName("maxThreads") val maxThreads: Int = 4,
     /**
-     * det / rec / 图标 / 状态分类会话的 ORT 线程数（0 = ORT 默认）。会话创建时固定，修改后重启生效。
+     * 检测 / 文字定位 / 识别 / 图标 / 状态分类会话的 ORT 线程数（0 = ORT 默认）。会话创建时固定，修改后重启生效。
      * 小图裁剪用多线程反而更慢（PC 实测默认线程比单线程慢 2.4 倍），并发度交给 [maxThreads] 控制。
      */
     @SerialName("cropOrtThreads") val cropOrtThreads: Int = 1,
@@ -342,7 +342,13 @@ public data class DeviceScrollSection(
 public data class DeviceWaitSection(
     @SerialName("pollMs") val pollMs: Long = 500,
     @SerialName("defaultTimeoutMs") val defaultTimeoutMs: Long = 10000,
-) : ConfigSection
+) : ConfigSection {
+    override fun validate(): List<String> =
+        buildList {
+            if (pollMs <= 0) add("device.wait.pollMs must be > 0, was $pollMs")
+            if (defaultTimeoutMs <= 0) add("device.wait.defaultTimeoutMs must be > 0, was $defaultTimeoutMs")
+        }
+}
 
 /** `device.notifications`：通知读取。 */
 @Serializable

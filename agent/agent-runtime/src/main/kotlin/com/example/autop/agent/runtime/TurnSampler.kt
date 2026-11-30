@@ -87,17 +87,29 @@ internal class TurnSampler(
     /**
      * 采样一次；`llm.context_exceeded` 时强制压缩后重试本轮（每轮最多 1 次，docs/tech/04 §3.2）。
      * [system] 取最新 system（压缩后可能已重新组装）；[compact] 是 TurnLoop 的唯一压缩入口（WP4.1）。
+     * [initialMessages] 复用本轮守卫/估算已渲染的视图，只用于第一次请求；重试或压缩后仍调用 [render] 取最新内容。
      */
     suspend fun sample(
         provider: LlmProvider,
         schemas: List<ToolSchema>,
         finalRound: Boolean,
         system: () -> List<SystemPart>,
+        initialMessages: List<Msg>,
         render: suspend () -> List<Msg>,
         compact: suspend () -> CompactResult,
     ): Sampled {
         turn++
-        val build: suspend () -> LlmRequest = { requestBuilder.build(system(), render(), schemas, finalRound) }
+        var useInitialMessages = true
+        val build: suspend () -> LlmRequest = {
+            val messages =
+                if (useInitialMessages) {
+                    useInitialMessages = false
+                    initialMessages
+                } else {
+                    render()
+                }
+            requestBuilder.build(system(), messages, schemas, finalRound)
+        }
         val first = streamWithRetry(provider, build)
         if (first !is Sampled.Failed || first.error.code != LlmErrorCodes.CONTEXT_EXCEEDED) return first
         return when (val compacted = compact()) {

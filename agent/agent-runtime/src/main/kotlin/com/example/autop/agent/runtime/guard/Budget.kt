@@ -16,14 +16,13 @@ import kotlinx.serialization.json.jsonPrimitive
 /**
  * 预算计数器（每次 Run 一个）。
  *
- * 时长维度从构造时刻起算（[startMillis] 默认取构造时的当前时钟值）；
- * 不得依赖默认 0：`Clock.nowMillis()` 是 epoch 毫秒，`now - 0` 会恒超任何上限
- * （N170：曾导致时长维度开跑即触顶）。
+ * 时长维度从构造时刻起算（[startElapsedMillis] 默认取构造时的单调计时值）；
+ * 不得依赖默认 0，也不使用墙钟差值，避免运行时长受系统时间校准影响。
  */
 internal class Budget(
     private val cfg: AgentBudgetSection,
     private val clock: Clock,
-    private val startMillis: Long = clock.nowMillis(),
+    private val startElapsedMillis: Long = clock.elapsedMillis(),
 ) {
     private var totalTokens = 0L
     private var toolRounds = 0
@@ -48,7 +47,7 @@ internal class Budget(
         BudgetUsage(
             steps = toolRounds,
             tokens = totalTokens,
-            durationMs = clock.nowMillis() - startMillis,
+            durationMs = clock.elapsedMillis() - startElapsedMillis,
             screenshots = screenshots,
         )
 
@@ -60,7 +59,7 @@ internal class Budget(
         when {
             cfg.maxSteps > 0 && toolRounds >= cfg.maxSteps -> DIM_STEPS
             cfg.maxTotalTokens > 0 && totalTokens >= cfg.maxTotalTokens -> DIM_TOKENS
-            cfg.maxDurationMs > 0 && clock.nowMillis() - startMillis >= cfg.maxDurationMs -> DIM_DURATION
+            cfg.maxDurationMs > 0 && clock.elapsedMillis() - startElapsedMillis >= cfg.maxDurationMs -> DIM_DURATION
             cfg.maxScreenshots > 0 && screenshots >= cfg.maxScreenshots -> DIM_SCREENSHOTS
             else -> null
         }

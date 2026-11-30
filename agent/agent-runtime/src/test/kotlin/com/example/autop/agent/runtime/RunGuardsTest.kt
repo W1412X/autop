@@ -59,7 +59,7 @@ class RunGuardsTest {
                     compaction = CompactionCoordinator(store, setOf(OkCompactor()), req.runId),
                     notes = RunNotes(store, prompts) { it.length },
                     state = RuntimeStateTracker(emptyMap(), store, prompts, NoopLogger),
-                    ports = RunPorts(FakeLlmGatewayNone, prompts, NoopLogger, null, null, null),
+                    ports = RunPorts(FakeLlmGatewayNone, prompts, NoopLogger, null, null, null, clock),
                 )
             val router =
                 ToolRouter(

@@ -21,6 +21,11 @@ public data class AppError(
     val abortRun: Boolean = false,
 )
 
+/** 跨层传递已归一的工具错误，避免异常兜底丢失错误码与 abortRun 语义。 */
+public class AppErrorException(
+    public val error: AppError,
+) : Exception(error.message, error.cause)
+
 /** 公共错误码（docs/tech/02 §1.1）。各领域错误码定义在所属模块的 `*ErrorCodes` 对象中。 */
 public object CommonErrorCodes {
     public const val UNKNOWN: String = "common.unknown"

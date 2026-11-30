@@ -16,6 +16,7 @@ import com.example.autop.agent.ToolAuditSink
 import com.example.autop.agent.ToolContext
 import com.example.autop.agent.ToolControl
 import com.example.autop.agent.ToolOutput
+import com.example.autop.core.common.AppErrorException
 import com.example.autop.core.common.Clock
 import com.example.autop.core.common.Logger
 import com.example.autop.core.common.Outcome
@@ -60,9 +61,9 @@ internal class ToolExecutor(
             if (tool != null && parsed != null) ArgsValidator.validate(tool.specFor(ctx).parameters, parsed) else null
         val rejected = reject(tool, parsed, validated, call)
         if (rejected != null) return done(call, rejected)
-        val start = clock.nowMillis()
+        val start = clock.elapsedMillis()
         val output = normalized(executeLocked(tool!!, validated!!.args!!, ctx))
-        return ToolCallResult(call, output, clock.nowMillis() - start)
+        return ToolCallResult(call, output, clock.elapsedMillis() - start)
     }
 
     /**
@@ -75,8 +76,8 @@ internal class ToolExecutor(
         ctx: ToolContext,
     ): ToolCallResult {
         val tool = byName[call.name] ?: return done(call, errors.unknownTool(call.name, byName.keys.toList()))
-        val start = clock.nowMillis()
-        return ToolCallResult(call, normalized(executeLocked(tool, args, ctx)), clock.nowMillis() - start)
+        val start = clock.elapsedMillis()
+        return ToolCallResult(call, normalized(executeLocked(tool, args, ctx)), clock.elapsedMillis() - start)
     }
 
     /** 前置拒绝：未知工具 / 参数不合法。 */
@@ -131,6 +132,8 @@ internal class ToolExecutor(
             errors.errorOutput(AgentErrorCodes.TOOL_TIMEOUT, "tool '${tool.id}' timed out after ${timeoutMs}ms", hint)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: AppErrorException) {
+            errors.errorOutput(e.error)
         } catch (e: Exception) {
             errors.errorOutput(AgentErrorCodes.TOOL_CRASHED, e.message ?: e.toString())
         }

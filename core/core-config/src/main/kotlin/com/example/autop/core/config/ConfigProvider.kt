@@ -12,6 +12,9 @@ public interface ConfigProvider {
     /** 当前全局生效配置（默认值 ⊕ 用户覆盖）。 */
     public fun current(): ConfigSnapshot
 
+    /** 等待首次用户覆盖加载完成；默认实现供内存型实现与测试使用。 */
+    public suspend fun awaitLoaded(): Unit = Unit
+
     /** 配置变化流（用户覆盖变更时发出新快照）。 */
     public fun observe(): StateFlow<ConfigSnapshot>
 

@@ -200,6 +200,7 @@ internal class TurnLoop(
                     schemas,
                     finalRound,
                     system = { system },
+                    initialMessages = live.map { it.msg },
                     render = { liveView().map { it.msg } },
                     compact = ::compactNow,
                 )
@@ -233,17 +234,21 @@ internal class TurnLoop(
         provider: LlmProvider,
     ): ResolvedCalls? {
         val resolved =
-            if (verdict == TurnVerdict.Proceed) {
-                sampler.resolveCalls(completed.message, allSchemas.mapTo(mutableSetOf()) { it.name })
-            } else {
-                null
+            when {
+                verdict != TurnVerdict.Proceed -> null
+                // 最终轮只允许总结。即使模型无视“不带工具”仍返回 ToolCall，也必须在这里
+                // 阻断，不能只靠请求 schema 过滤（原生 ToolCall 不经过 schema 校验）。
+                finalRound -> ResolvedCalls.Done(lastTextOf(completed.message))
+                else -> sampler.resolveCalls(completed.message, allSchemas.mapTo(mutableSetOf()) { it.name })
             }
         if (nativeTools && resolved is ResolvedCalls.ToolCalls && resolved.fromText) {
             // 能力开关是“支持原生工具”，模型却把调用写进了正文：开关可能与模型实际行为不一致。
             parts.engines.ports.logger
                 .w(TAG, "tool_calls_in_content", "runId" to req.runId, "profile" to provider.profile.id)
         }
-        val message = resolved?.let { sampler.persistable(completed.message, it) } ?: completed.message
+        val message =
+            resolved?.let { sampler.persistable(completed.message, it) }
+                ?: completed.message.copy(blocks = completed.message.blocks.filterNot { it is Block.ToolCall })
         controller.append(
             AssistantMessage(
                 blocks = message.blocks,
@@ -289,6 +294,7 @@ internal class TurnLoop(
                 plan = plan,
                 probe = probe,
                 config = req.config,
+                clock = parts.engines.ports.clock,
                 resolver = parts.engines.ports.replayTargets,
                 toolNameOf = parts.router::toolNameOf,
                 emit = { payload -> controller.append(payload) },
